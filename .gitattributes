@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.tar.gz binary
+*.png binary
+*.gz binary
+xray binary
+smartdns binary
+jq binary
+dnsclient binary

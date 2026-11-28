@@ -1,0 +1,6 @@
+*.bak.*
+*.bak
+data/nodes/*
+data/subscriptions.json
+*.pre-native-rewrite
+*.v2-native-before
