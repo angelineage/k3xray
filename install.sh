@@ -14,12 +14,10 @@ log() {
 
 log "开始安装 K3 Xray"
 
-# ---------- 停止旧实例 ----------
-# 0.5.3 的内核叫 xray-xwt，改名后新 control.sh 用 $core 比对 cmdline 认不出旧进程，
-# 会导致新旧两个内核同时启动抢 11859/11860。这里先用 pid 文件直接收掉。
-log "停止旧实例"
+# 先取 pid 再停：control.sh stop 成功后会删掉 /tmp/k3xray/pid，
+# 顺序反过来 cut 就会失败，在 set -e 下整脚本立刻退出（装到一半）。
+old_pid=$(cut -d' ' -f1 /tmp/k3xray/pid 2>/dev/null) || old_pid=
 /koolshare/k3xray/control.sh stop >/dev/null 2>&1 || true
-old_pid=$(cut -d' ' -f1 /tmp/k3xray/pid 2>/dev/null)
 if [ -n "$old_pid" ] && kill -0 "$old_pid" 2>/dev/null; then
     log "结束仍在运行的旧内核（pid $old_pid）"
     kill "$old_pid" 2>/dev/null || true

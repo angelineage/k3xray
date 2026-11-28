@@ -1,10 +1,10 @@
 {
   "gfwlist": {
     "name": "gfwlist.gz",
-    "date": "2026-11-15 08:06",
-    "md5": "701889eadcbaeb03fc55f277acb8cd64",
-    "count": "6693",
-    "sha256": "b5ff68ec34186be1e08ce2b7fa3339cabc693f288b90c721401084523ce78949"
+    "date": "2026-11-21 09:40",
+    "md5": "93a90f54dde39a58f3abf0cc24f2c3c8",
+    "count": "6709",
+    "sha256": "b470de8ee1c445950b8571ebc14378ac399cf827e412e567694eb9e9ba2052d7"
   },
   "chnlist": {
     "name": "chnlist.gz",
@@ -16,12 +16,12 @@
   },
   "chnroute": {
     "name": "chnroute.txt",
-    "date": "2026-11-17 11:04",
-    "md5": "f7d0da12f0ad3ce4e363cf0071536e84",
-    "count": "6917",
-    "count_ip": "357092792",
+    "date": "2026-11-23 09:03",
+    "md5": "0dabd7fbffa224386d5d7c835438df9f",
+    "count": "6916",
+    "count_ip": "357092024",
     "source": "merged",
-    "sha256": "e7074928dba04e9596cd9e91eea8ce2b68252c951bededdbbebc4da5a26e68e3"
+    "sha256": "5030d1defc0fa2a9b7cc626d1975de4e4c7007cae70dc8f2698a67ae4ffb2cb9"
   },
   "chnroute6": {
     "name": "chnroute6.txt",
