@@ -507,7 +507,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
     <script defer src="/res/k3xray-links.js?v=0.5.5"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0331"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0332"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
@@ -745,10 +745,10 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                 </label>
                 <label>国内 DNS（主）
                     <select id="china-primary-sel" disabled>
-                        <option value="auto">自动（宽带下发的 DNS）</option>
-                        <option value="223.5.5.5">阿里公共 DNS</option>
-                        <option value="119.29.29.29">腾讯 DNSPod</option>
-                        <option value="114.114.114.114">114 DNS</option>
+                        <option value="auto" data-secondary="auto">自动（宽带下发的 DNS）</option>
+                        <option value="223.5.5.5" data-secondary="223.6.6.6">阿里公共 DNS</option>
+                        <option value="119.29.29.29" data-secondary="119.28.28.28">腾讯 DNSPod</option>
+                        <option value="114.114.114.114" data-secondary="114.114.115.115">114 DNS</option>
                         <option value="custom">自定义…</option>
                     </select>
                     <input id="china-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
@@ -771,9 +771,9 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                 <label>可信 DNS（主）
                     <select id="trust-primary-sel" disabled>
                         <option value="auto">自动（DoH 8.8.8.8 经节点）</option>
-                        <option value="https://8.8.8.8/dns-query">Google Public DNS（DoH）</option>
-                        <option value="https://1.1.1.1/dns-query">Cloudflare（DoH）</option>
-                        <option value="https://9.9.9.9/dns-query">Quad9（DoH）</option>
+                        <option value="https://8.8.8.8/dns-query" data-secondary="https://8.8.4.4/dns-query">Google Public DNS（DoH）</option>
+                        <option value="https://1.1.1.1/dns-query" data-secondary="https://1.0.0.1/dns-query">Cloudflare（DoH）</option>
+                        <option value="https://9.9.9.9/dns-query" data-secondary="https://149.112.112.112/dns-query">Quad9（DoH）</option>
                         <option value="custom">自定义…</option>
                     </select>
                     <input id="trust-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
