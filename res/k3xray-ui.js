@@ -122,9 +122,25 @@
             const data = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(result), char => char.charCodeAt(0))));
             if (!data.ok) throw new Error(messages[data.error] || messages.internal);
             return data;
+        } catch (error) {
+            // 标记来源：服务端失败的操作若在运行日志有记录，界面只提示指引
+            if (error instanceof Error) { error.server = true; error.action = action; }
+            throw error;
         } finally {
             clearTimeout(timeout);
         }
+    }
+
+    // 运行日志包装的操作（start/stop/options/mode/select/rules/custom/save/
+    // sub-import/batch 等）失败原因后端已写入运行日志，界面不再抛详情；
+    // 其余快速表单动作（订阅增删改、节点测试等）保留行内详情。
+    const LOGGED_OPERATIONS = new Set(["start", "stop", "udp", "options", "mode",
+        "work-mode", "proxy-mode", "select", "save", "sub-import", "batch-import",
+        "nodes-delete", "config-import", "custom-save", "rules-update", "rules-apply",
+        "core-replace", "watch"]);
+
+    function uiError(error) {
+        return error.server && LOGGED_OPERATIONS.has(error.action) ? "操作失败，详见运行日志。" : error.message;
     }
 
     function feedback(message, error = false) {
@@ -824,7 +840,7 @@
         }
     }
 
-    async function trigger(operation, refreshAfter = false, onError = error => feedback(error.message, true)) {
+    async function trigger(operation, refreshAfter = false, onError = error => feedback(uiError(error), true)) {
         if (busy) return;
         busy = true;
         element("core-version").disabled = true;
@@ -1629,7 +1645,7 @@
         } catch (error) {
             if (open()) {
                 summary.textContent = "订阅更新失败。";
-                element("sub-preview-error").textContent = error.message;
+                element("sub-preview-error").textContent = uiError(error);
             }
         }
     }
@@ -1690,7 +1706,7 @@
             }, false, error => subFeedback(error.message, true)));
             name.className = "subscription-name";
             name.title = "编辑订阅「" + subscription.name + "」";
-            const onError = error => subFeedback(error.message, true);
+            const onError = error => subFeedback(uiError(error), true);
             row.append(
                 name,
                 iconButton("↻", "更新订阅「" + subscription.name + "」", "update", () => trigger(() => updateSubscription(subscription), false, onError)),
@@ -1803,7 +1819,7 @@
             } finally {
                 element("custom-save").disabled = false;
             }
-        }, true, error => { element("custom-error").textContent = error.message; });
+        }, true, error => { element("custom-error").textContent = uiError(error); });
     });
 
     function nodeControl(key) {
@@ -1948,7 +1964,7 @@
             } catch {
                 feedback("节点已保存，暂时无法刷新列表。", true);
             }
-        }, false, error => { element("node-error").textContent = error.message; });
+        }, false, error => { element("node-error").textContent = uiError(error); });
     });
     function uploadCore(file, id) {
         const filename = "k3xray-core-" + id + ".bin";
@@ -2065,7 +2081,7 @@
             workModeDirty = false;
             status = await rpc("status");
             renderService();
-        }, true, error => feedback(error.message, true));
+        }, true, error => feedback(uiError(error), true));
     });
     element("options").addEventListener("input", updateOptionsButton);
     element("options").addEventListener("change", updateOptionsButton);
@@ -2104,7 +2120,7 @@
             // The software center can omit empty arguments when launching its API script.
             await applyActivity("options", ports, udp, trusted || "-", china || "-", proxyLocal, mode);
             optionsDirty = false;
-        }, true, error => feedback(error.message, true));
+        }, true, error => feedback(uiError(error), true));
     });
     element("update-rules").addEventListener("click", () => trigger(async () => {
         const button = element("update-rules");
