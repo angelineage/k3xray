@@ -8,7 +8,7 @@
         firewall: "透明代理规则加载失败，已撤销本次规则。",
         config: "Xray 配置校验失败，请检查链接参数。",
         core: "核心启动失败，请查看 /tmp/k3xray/service.log。",
-        port: "透明代理端口 11852 已被占用。",
+        port: "透明代理端口 10082 已被占用。",
         missing: "节点已不存在。",
         active: "请先关闭代理或选用其他节点，再删除此节点。",
         storage: "无法写入配置，请检查 JFFS 空间。",
@@ -47,7 +47,7 @@
         const effective = status.effective_mode || (status.proxy_mode === "gateway" ? "gateway" : "socks");
         const routerShort = {gateway: "网关模式", ap: "AP 模式", unknown: "模式未知"};
         const target = effective === "socks"
-            ? "SOCKS " + (status.lan_socks_port || 11860)
+            ? "SOCKS " + (status.lan_socks_port || 10086)
             : "透明代理";
         return (routerShort[router] || router) + " · " + target;
     }
@@ -79,7 +79,7 @@
         udp: "正在切换 UDP 代理…", mode: "正在切换代理模式…", select: "正在切换节点…",
         "rules-update": "正在更新规则数据库…", "rules-apply": "正在应用分流规则…",
         "custom-save": "正在应用自定义名单…", "config-import": "正在导入配置…",
-        "config-export": "正在导出配置…", watch: "正在恢复代理…"
+        "config-export": "正在导出配置…", watch: "正在恢复代理…", update: "正在更新插件…"
     };
     const nodeFields = [
         ["name", "节点名称", "text", true],
@@ -141,10 +141,71 @@
         return control;
     }
 
+    // DNS：国内/可信各有「主」「次」两个下拉。auto=后端默认（主的自动在
+    // 存储里是关键字 wan / 默认 DoH），none=不用备选，custom=行内输入框。
+    // 存储格式不变：逗号分隔（主在前）；主次都为自动时存空串交给后端。
+    const dnsKinds = {
+        trust: { selP: "trust-primary-sel", selS: "trust-secondary-sel",
+                 inP: "trust-primary", inS: "trust-secondary",
+                 err: "trust-dns-error", allowWan: false,
+                 autoP: "https://8.8.8.8/dns-query", autoS: "https://1.0.0.1/dns-query" },
+        china: { selP: "china-primary-sel", selS: "china-secondary-sel",
+                 inP: "china-primary", inS: "china-secondary",
+                 err: "china-dns-error", allowWan: true,
+                 autoP: "wan", autoS: "119.28.28.28" }
+    };
+
+    function dnsSlotValue(selectId, inputId) {
+        const chosen = element(selectId).value;
+        if (chosen === "custom") return element(inputId).value.trim();
+        if (chosen === "none") return "";
+        if (chosen === "auto") return null; // 自动：由调用方落到默认值
+        return chosen;
+    }
+
+    function dnsEffective(kind) {
+        const c = dnsKinds[kind];
+        const p = dnsSlotValue(c.selP, c.inP);
+        const s = dnsSlotValue(c.selS, c.inS);
+        // 主次都是自动 => 存空串，交给后端的默认（宽带动态解析也保留）
+        if (p === null && s === null) return "";
+        return [p === null ? c.autoP : p, s === null ? c.autoS : s].filter(Boolean).join(",");
+    }
+
+    function dnsSetSlot(selectId, inputId, value, autoCanonical, missing) {
+        const select = element(selectId);
+        let matched;
+        if (value === undefined) matched = missing;
+        else if (value === autoCanonical) matched = "auto";
+        else {
+            matched = "custom";
+            for (const option of select.options) {
+                if (option.value === value) { matched = value; break; }
+            }
+        }
+        select.value = matched;
+        element(inputId).value = matched === "custom" ? value : "";
+        element(inputId).hidden = matched !== "custom";
+    }
+
+    function dnsSet(kind, value) {
+        const c = dnsKinds[kind];
+        if (!value) {
+            // 空串 = 后端默认，主、次都落在「自动」
+            dnsSetSlot(c.selP, c.inP, undefined, c.autoP, "auto");
+            dnsSetSlot(c.selS, c.inS, undefined, c.autoS, "auto");
+            return;
+        }
+        const entries = value.split(",").map(v => v.trim()).filter(Boolean);
+        dnsSetSlot(c.selP, c.inP, entries[0], c.autoP, "auto");
+        // 存储里只有一个值说明没有备选，次档落到「无」而不是自动
+        dnsSetSlot(c.selS, c.inS, entries[1], c.autoS, "none");
+    }
+
     function optionValues() {
-        const dns = id => element(id).value.split(",").map(value => value.trim()).join(",");
         return [element("ports").value, element("udp").checked ? "1" : "0",
-            dns("trust-dns"), dns("china-dns"), element("proxy-local").checked ? "1" : "0", element("mode").value];
+            dnsEffective("trust"), dnsEffective("china"),
+            element("proxy-local").checked ? "1" : "0", element("mode").value];
     }
 
     function workModeValues() {
@@ -165,16 +226,21 @@
             .every(label => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
     }
 
-    function checkDnsField(id, value, limit, allowWan) {
-        const entries = value.split(",");
+    function checkDns(kind) {
+        const c = dnsKinds[kind];
         let message = "";
-        if (value && entries.length > limit) message = "最多填写 " + limit + " 个地址，用逗号分隔。";
-        else if (value && !entries.every(entry => validDnsAddress(entry, allowWan))) {
-            message = allowWan ? "请输入有效地址，例如 119.28.28.28。填 wan 会使用宽带自动下发的地址。" :
-                "请输入有效地址，例如 8.8.8.8 或 https://1.0.0.1/dns-query。";
+        for (const [sel, input] of [[c.selP, c.inP], [c.selS, c.inS]]) {
+            if (element(sel).value !== "custom") continue;
+            const value = element(input).value.trim();
+            if (!value) { message = "自定义地址不能留空，或改回预置方案。"; break; }
+            if (!validDnsAddress(value, c.allowWan)) {
+                message = c.allowWan ? "请输入有效地址，例如 119.28.28.28。填 wan 会使用宽带自动下发的地址。" :
+                    "请输入有效地址，例如 8.8.8.8 或 https://1.0.0.1/dns-query。";
+                break;
+            }
         }
-        element(id).setAttribute("aria-invalid", !!message);
-        const error = element(id + "-error");
+        element(c.selP).setAttribute("aria-invalid", !!message);
+        const error = element(c.err);
         error.textContent = message;
         error.hidden = !message;
         return !message;
@@ -184,8 +250,8 @@
         const values = optionValues();
         const saved = [status.ports || "all", status.udp === false ? "0" : "1",
             status.dns || "", status.china_dns || "", status.proxy_local ? "1" : "0", status.mode || "global"];
-        const validTrust = checkDnsField("trust-dns", values[2], 3, false);
-        const validChina = checkDnsField("china-dns", values[3], 2, true);
+        const validTrust = checkDns("trust");
+        const validChina = checkDns("china");
         optionsDirty = values.some((value, index) => value !== saved[index]);
         element("save-options").disabled = busy || !status.ok || !optionsDirty || !validTrust || !validChina ||
             !!(status.enabled && status.conflict);
@@ -202,6 +268,116 @@
         return location.hostname || "路由器地址";
     }
 
+    // ---- 插件自更新 -----------------------------------------------
+    // 版本号按钮兼任更新入口：进入页面时浏览器直接问 GitHub 的 releases
+    // API（不走路由器，CORS 对 api.github.com 开放），仓库版本比当前新就
+    // 高亮按钮；点击后浏览器下载 release 资产、经 /_upload 传给路由器，
+    // 由后端 update-apply 校验解包并在后台跑包内 install.sh。
+    const githubRepo = "angelineage/k3xray";
+    let updateInfo;
+    let updateChecking;
+
+    function compareVersion(a, b) {
+        const pa = String(a || "").replace(/^v/, "").split(".");
+        const pb = String(b || "").replace(/^v/, "").split(".");
+        for (let i = 0; i < 3; i++) {
+            const na = parseInt(pa[i], 10) || 0;
+            const nb = parseInt(pb[i], 10) || 0;
+            if (na !== nb) return na - nb;
+        }
+        return 0;
+    }
+
+    async function checkUpdate() {
+        if (updateChecking || updateInfo || busy) return;
+        updateChecking = true;
+        const button = element("plugin-version");
+        try {
+            const response = await fetch("https://api.github.com/repos/" + githubRepo + "/releases/latest",
+                {cache: "no-store"});
+            if (!response.ok) throw new Error("release api " + response.status);
+            const release = await response.json();
+            const tag = String(release.tag_name || "").replace(/^v/, "");
+            const asset = (release.assets || []).find(item => /\.tar\.gz$/.test(item.name));
+            if (!tag || !asset || !compareVersion(tag, status.plugin_version)) return;
+            updateInfo = {version: tag, url: asset.browser_download_url, size: asset.size};
+            renderService();
+        } catch {
+            button.title = "检查更新失败，稍后再点这里重试";
+        } finally {
+            updateChecking = false;
+        }
+    }
+
+    function uploadUpdate(blob) {
+        const id = String(Math.floor(Math.random() * 900000) + 100000);
+        const filename = "k3xray-update-" + id + ".tar.gz";
+        const data = new FormData();
+        data.append(filename, blob, filename);
+        return new Promise((resolve, reject) => {
+            const request = new XMLHttpRequest();
+            request.open("POST", "/_upload");
+            request.timeout = 300000;
+            request.upload.addEventListener("progress", event => {
+                if (event.lengthComputable) {
+                    appendOperationNote("已上传 " + Math.floor(event.loaded * 100 / event.total) + "%");
+                }
+            });
+            request.addEventListener("load", () => request.status === 200 ? resolve(id)
+                : reject(new Error("更新包上传失败（" + request.status + "）")));
+            request.addEventListener("error", () => reject(new Error("更新包上传失败")));
+            request.addEventListener("timeout", () => reject(new Error("更新包上传超时")));
+            request.send(data);
+        });
+    }
+
+    element("plugin-version").addEventListener("click", () => {
+        if (busy) return;
+        if (!updateInfo) { void checkUpdate(); return; }
+        trigger(runSelfUpdate, false, () => {});
+    });
+
+    function runSelfUpdate() {
+        const info = updateInfo;
+        beginOperation("update");
+        void (async () => {
+            try {
+                appendOperationNote("正在下载 v" + info.version + " 的离线包…");
+                const response = await fetch(info.url, {cache: "no-store"});
+                if (!response.ok) throw new Error("下载失败（" + response.status + "）");
+                const blob = await response.blob();
+                if (info.size && blob.size !== info.size) throw new Error("下载不完整，请重试。");
+                appendOperationNote("下载完成（" + (blob.size / 1048576).toFixed(1) + " MB），上传到路由器…");
+                const id = await uploadUpdate(blob);
+                appendOperationNote("路由器校验并解包…");
+                await rpc("update-apply", id, String(blob.size));
+                // 安装器在后台跑：dbus 版本变化即成功；它退出但版本没变就是失败。
+                const deadline = Date.now() + 240000;
+                for (;;) {
+                    await new Promise(resolve => setTimeout(resolve, 2500));
+                    let state;
+                    try { state = await rpc("update-status"); } catch { continue; }
+                    if (state.version && compareVersion(state.version, info.version) === 0) {
+                        appendOperationNote("已更新到 v" + info.version + "，正在刷新页面…");
+                        finishOperation("更新完成，页面即将刷新");
+                        await new Promise(resolve => setTimeout(resolve, 1500));
+                        location.reload();
+                        return;
+                    }
+                    if (state.running === false) {
+                        throw new Error("安装失败：" + (state.log || "安装器异常退出，见运行日志"));
+                    }
+                    if (Date.now() > deadline) throw new Error("更新超时，请检查运行日志或改用离线安装。");
+                    appendOperationNote("安装中… " + (state.log || ""));
+                }
+            } catch (error) {
+                appendOperationNote(error.message);
+                finishOperation("更新失败：" + error.message, true);
+                updateInfo = undefined;
+            }
+        })();
+    }
+
     // 按“即将生效”的模式渲染使用说明：自动模式下按路由器实际模式预览。
     function renderWorkModeGuide() {
         if (!element("workmode-guide")) return;
@@ -211,7 +387,7 @@
         const effective = status.effective_mode || (router === "gateway" ? "gateway" : "socks");
         const preview = chosen === "auto" ? (router === "gateway" ? "gateway" : "socks") : chosen;
         const host = lanAddress();
-        const port = status.lan_socks_port || 11860;
+        const port = status.lan_socks_port || 10086;
 
         // 徽标一次说清「路由器是什么模式 + 现在怎么用」，下面就不再单独写一行摘要。
         const routerShort = {gateway: "网关模式", ap: "AP 模式", unknown: "模式未知"};
@@ -245,7 +421,12 @@
         element("service-node").hidden = !active;
         element("status").title = messages[status.error] || "";
         element("status").dataset.state = status.running ? "running" : status.enabled ? "waiting" : "off";
-        element("plugin-version").textContent = "插件 " + (status.plugin_version || "—");
+        element("plugin-version").textContent = "插件 v" + (status.plugin_version || "—");
+        element("plugin-version").disabled = busy;
+        if (updateInfo && compareVersion(updateInfo.version, status.plugin_version || "") > 0) {
+            element("plugin-version").classList.add("update-available");
+            element("plugin-version").title = "发现新版本 v" + updateInfo.version + "，点击立即更新";
+        }
         element("core-version").textContent = "Xray " + status.version;
         element("core-version").disabled = !status.version || busy;
         element("enabled").checked = !!status.enabled;
@@ -256,22 +437,23 @@
             element("udp").checked = status.udp !== false;
             element("proxy-local").checked = status.proxy_local === true;
             element("ports").value = status.ports || "all";
-            element("china-dns").value = status.china_dns || "";
-            element("trust-dns").value = status.dns || "";
+            dnsSet("china", status.china_dns || "");
+            dnsSet("trust", status.dns || "");
         }
         const summary = status.enabled ? workModeSummary() : "代理已关闭";
         if (element("run-mode")) element("run-mode").textContent = summary;
         renderWorkModeGuide();
         if (status.dns_defaults) {
             for (const group of ["china", "trust"]) {
-                const input = element(group + "-dns");
                 const [primary, backup] = status.dns_defaults[group].split(",").map(address =>
                     address === "wan" ? "宽带自动下发" : address.replace(/^https:\/\/(.+)\/dns-query$/, "$1"));
-                input.placeholder = primary + "，备用 " + backup;
-                input.title = "留空时自动使用" + input.placeholder;
+                element(group + "-dns-hint").textContent =
+                    "自动＝" + primary + (backup ? "，备选 " + backup : "");
             }
         }
-        for (const id of ["mode", "ports", "udp", "proxy-local", "china-dns", "trust-dns"]) {
+        for (const id of ["mode", "ports", "udp", "proxy-local",
+                "china-primary-sel", "china-primary", "china-secondary-sel", "china-secondary",
+                "trust-primary-sel", "trust-primary", "trust-secondary-sel", "trust-secondary"]) {
             element(id).disabled = status.enabled && status.conflict;
         }
         // SOCKS 模式不劫持任何流量（没有 iptables OUTPUT 规则），「代理本机流量」
@@ -592,7 +774,9 @@
             if (action === "config-import") appendOperationNote("正在上传备份文件");
             const values = await Promise.all(args);
             const { job } = await rpc("queue", action, ...values);
-            for (const id of ["enabled", "udp", "proxy-local", "mode", "proxy-mode", "apply-work-mode", "ports", "china-dns", "trust-dns", "save-options"]) {
+            for (const id of ["enabled", "udp", "proxy-local", "mode", "proxy-mode", "apply-work-mode", "ports",
+                "china-primary-sel", "china-primary", "china-secondary-sel", "china-secondary",
+                "trust-primary-sel", "trust-primary", "trust-secondary-sel", "trust-secondary", "save-options"]) {
                 element(id).disabled = true;
             }
             const result = await waitForOperation(job, action, view);
@@ -638,6 +822,7 @@
         if (busy) return;
         busy = true;
         element("core-version").disabled = true;
+        element("plugin-version").disabled = true;
         element("save-options").disabled = true;
         element("node-save").disabled = true;
         feedback("");
@@ -771,11 +956,11 @@
     const rateUnits = ["bps", "kbps", "Mbps", "Gbps", "Tbps", "Pbps"];
     const totalUnits = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 
-    // ---- 最近 60 秒趋势（仿 Windows 任务管理器） -------------------------
-    // The router only ever produces one 1 Hz sample; the 60-point history and
-    // every pixel of these charts live in this browser, so keeping the panel
-    // open costs the router nothing beyond the poll that was already running.
-    const trendSpan = 60;
+    // ---- 最近 3 分钟趋势（仿 Windows 任务管理器） -------------------------
+    // The router produces one sample every 3 s; the 60-point history and every
+    // pixel of these charts live in this browser, so keeping the panel open
+    // costs the router nothing beyond a poll it was already serving.
+    const trendSpan = 60; // 60 samples x 3 s = 3 minutes
     const trends = [
         {
             id: "trend-resource",
@@ -967,7 +1152,7 @@
     // Xray's counters occasionally jump: a config reload or a socket teardown
     // moves the cumulative total by far more than a second of traffic, and the
     // difference turns into a one-frame spike (478 Mbps while the link is doing
-    // 5) that then sticks to the peak label for a whole minute. Comparing a
+    // 5) that then sticks to the peak label for minutes. Comparing a
     // sample against the previous one alone cannot tell that spike apart from a
     // real burst, so the last three observations (accepted or not) are kept and
     // a point further than 3x their median is treated as an artefact. A real
@@ -1034,7 +1219,7 @@
                 pushTrend("cpu", cpu * 100);
             }
             // Memory is a level, not a delta: one point per real sample keeps
-            // the 60-point window an actual 60 seconds.
+            // the trend window an actual 3 minutes.
             if (Number.isFinite(sample.rss)) pushTrend("mem", sample.rss);
         }
         previousMetrics = sample;
@@ -1077,17 +1262,40 @@
         };
     }
 
-    // The 1 Hz live sample is read straight from the RAM daemon's file, which
+    // The live sample is read straight from the RAM daemon's file, which
     // httpd serves as a static path (/www/res pins to tmpfs). Going through the
     // Softcenter /_api dispatcher instead costs ~276 flash sectors per poll,
     // because that layer runs its own shell/JSON handling on the squashfs root.
     async function fetchLiveSample() {
-        const response = await fetch("/res/k3xray-live.js?t=" + Date.now(),
-            {cache: "no-store", credentials: "same-origin"});
-        if (!response.ok) throw new Error("live sample unavailable");
-        return await response.json();
+        for (let attempt = 0; ; attempt++) {
+            const response = await fetch("/res/k3xray-live.js?t=" + Date.now(),
+                {cache: "no-store", credentials: "same-origin"});
+            if (!response.ok) throw new Error("live sample unavailable");
+            try {
+                return await response.json();
+            } catch (error) {
+                // The daemon overwrites the file in place, so a poll that lands
+                // inside that ~170 byte write can read half a line. One quick
+                // retry covers it; giving up instead would blank the panel.
+                if (attempt) throw error;
+                await new Promise(resolve => setTimeout(resolve, 150));
+            }
+        }
     }
 
+    // Sampling is demand driven. The router keeps no sampling loop alive for a
+    // page nobody has open (~29% CPU on this hardware); the daemon is started
+    // when this tab becomes visible, kept alive by a ping while it is polled,
+    // and stopped the moment the tab is left or the page goes to background.
+    const liveInterval = 3000;
+    let liveWanted;
+    function liveControl(on) {
+        if (liveWanted === on) return;
+        liveWanted = on;
+        void rpc(on ? "live-start" : "live-stop").catch(() => { liveWanted = undefined; });
+    }
+
+    let liveTicks = 0;
     const refreshLiveMetrics = metricsPoll("runtime-sample", sample => {
         showLiveMetrics(sample);
         // Memory, cumulative totals and the node TCP delay now ride along in
@@ -1095,27 +1303,36 @@
         // 3s runtime-metrics call went through the Softcenter dispatcher, which
         // cost ~276 flash sectors per poll (~300/s while the panel was open).
         if (sample) showMetricsDetails(sample);
-    }, () => 1000, async () => {
+    }, () => liveInterval, async () => {
+        // No explicit heartbeat: every rpc() the page makes lands in the API's
+        // progress handler, which refreshes the sampling daemon's beat, and
+        // monitorActivity polls progress every few seconds for as long as the
+        // page is open. The daemon exits on its own when the beats stop, so a
+        // crashed or closed browser leaves nothing running.
         try {
-            return await fetchLiveSample();
+            const sample = await fetchLiveSample();
+            // 站点延迟与采样共用一个节拍：每 5 个样本（15 秒）测一轮，
+            // 不再单独跑 3 秒的定时器链。
+            if (++liveTicks % 5 === 0) void measureLatency();
+            return sample;
         } catch {
             return await rpc("runtime-sample");
         }
     });
 
     function refreshMetrics() {
-        if (document.hidden || element("run-panel").hidden) previousMetrics = undefined;
+        const visible = !document.hidden && !element("run-panel").hidden;
+        liveControl(visible);
+        if (!visible) previousMetrics = undefined;
         // The canvases had zero width while another tab was showing, so the
         // history has to be repainted once the panel is visible again.
-        if (!document.hidden && !element("run-panel").hidden) trends.forEach(drawTrend);
+        if (visible) trends.forEach(drawTrend);
         refreshLiveMetrics();
     }
 
     let latencySites;
-    let latencyTimer;
     let latencyRun;
     let useRouterLatency = false;
-    const latencyInterval = () => useRouterLatency ? 15000 : 3000;
 
     function renderLatencySites(sites) {
         const list = element("latency-sites");
@@ -1185,13 +1402,14 @@
         }
     }
 
+    // 不再自排程：由运行状态的采样节拍驱动（liveTicks 每 5 拍一次），
+    // 只剩路由器探测还在后台跑时用 1.5 秒的短补拍拿结果。
     async function measureLatency() {
         if (document.hidden || element("run-panel").hidden || latencyRun) return;
         const run = new AbortController();
         latencyRun = run;
         const router = useRouterLatency;
         const note = element("latency-note");
-        let delay = latencyInterval();
         try {
             latencySites ||= rpc("latency-sites").then(info => renderLatencySites(info.sites)).catch(error => {
                 latencySites = undefined;
@@ -1204,10 +1422,15 @@
                 const result = await rpc("latency-probe");
                 if (run.signal.aborted) return;
                 if (result.pending) {
-                    delay = 1500;
-                } else {
-                    for (const site of sites) displayLatency(element("latency-value-" + site.id), result.values[site.id]);
+                    setTimeout(() => {
+                        if (latencyRun === run) {
+                            latencyRun = undefined;
+                            void measureLatency();
+                        }
+                    }, 1500);
+                    return;
                 }
+                for (const site of sites) displayLatency(element("latency-value-" + site.id), result.values[site.id]);
             } else {
                 note.textContent = "从当前浏览器测量 HTTPS 响应时间。";
                 await Promise.all(sites.map(site => browserLatency(site, run)));
@@ -1221,16 +1444,12 @@
                 }
             }
         } finally {
-            if (latencyRun === run) {
-                latencyRun = undefined;
-                latencyTimer = setTimeout(measureLatency, delay);
-            }
+            if (latencyRun === run) latencyRun = undefined;
         }
     }
 
     function refreshLatency(reset = false) {
         refreshMetrics();
-        clearTimeout(latencyTimer);
         latencyRun?.abort();
         latencyRun = undefined;
         if (reset) {
@@ -1777,6 +1996,31 @@
     });
     coreFile.addEventListener("change", updateCoreFile);
     element("core-cancel").addEventListener("click", () => coreDialog.close());
+    // 换内核之前先留个底：把当前内核拷到可写的 /www/res，交给浏览器下载，
+    // 一分钟后再删掉那份副本（6.7MB，不留在 JFFS 里）。
+    element("core-download").addEventListener("click", async () => {
+        const button = element("core-download");
+        const label = button.textContent;
+        button.disabled = true;
+        button.textContent = "准备中…";
+        try {
+            const result = await rpc("core-export");
+            const link = document.createElement("a");
+            link.href = result.url;
+            link.download = "xray-" + result.version + "-armv7.bin";
+            document.body.append(link);
+            link.click();
+            link.remove();
+            setTimeout(() => { void rpc("core-export-clear").catch(() => {}); }, 60000);
+        } catch (error) {
+            button.textContent = "导出失败";
+            setTimeout(() => { button.textContent = label; }, 2500);
+            return;
+        } finally {
+            button.disabled = false;
+        }
+        button.textContent = label;
+    });
     element("core-form").addEventListener("submit", event => {
         event.preventDefault();
         const file = coreFile.files[0];
@@ -1818,6 +2062,17 @@
         }, true, error => feedback(error.message, true));
     });
     element("options").addEventListener("input", updateOptionsButton);
+    element("options").addEventListener("change", updateOptionsButton);
+    // 四个 DNS 下拉切换时展开/收起各自的自定义输入框
+    for (const kind of ["china", "trust"]) {
+        const c = dnsKinds[kind];
+        for (const [sel, input] of [[c.selP, c.inP], [c.selS, c.inS]]) {
+            element(sel).addEventListener("change", () => {
+                element(input).hidden = element(sel).value !== "custom";
+                updateOptionsButton();
+            });
+        }
+    }
     element("options").addEventListener("submit", event => {
         event.preventDefault();
         updateOptionsButton();
@@ -1932,7 +2187,7 @@
         showActivity(await rpc("progress"));
         feedback("运行日志已清空。");
     }));
-    trigger(refresh).finally(monitorActivity);
+    trigger(refresh).finally(() => { monitorActivity(); void checkUpdate(); });
     void showStability();
     refreshMetrics();
     void measureLatency();

@@ -6,46 +6,89 @@ export PATH=/koolshare/bin:/sbin:/usr/sbin:/bin:/usr/bin
 action=$2
 handler=/koolshare/k3xray/control.sh
 live=
+run=/tmp/k3xray
 case "$action" in
     start) action=start-async ;;
+    live-start|live-ping|live-stop)
+        # Sampling is demand driven: the daemon only runs while the 运行状态 tab
+        # is open. start writes the beat and spawns it, ping refreshes the beat
+        # manually (the daemon also gets beaten by every progress poll), stop
+        # kills it at once and drops the cached sample so the next visit starts
+        # clean.
+        # Handled here rather than in control.sh: no handler exec, no forks
+        # beyond the start-stop-daemon call that may be needed.
+        [ -d "$run" ] || mkdir -p "$run" 2>/dev/null
+        if [ "$action" != live-stop ]; then
+            read -r bt _ < /proc/uptime
+            printf '%s\n' "${bt%.*}" > "$run/live.beat" 2>/dev/null
+        else
+            rm -f "$run/live.beat"
+        fi
+        lp=
+        [ -r "$run/live.pid" ] && read -r lp _ < "$run/live.pid"
+        [ -n "$lp" ] && [ ! -d "/proc/$lp" ] && lp=
+        if [ "$action" = live-stop ]; then
+            [ -n "$lp" ] && kill "$lp" 2>/dev/null
+            rm -f "$run/live.pid" "$run/live.json" "$run/rates"
+        elif [ -z "$lp" ] && [ -x /koolshare/bin/start-stop-daemon ]; then
+            # The request file doubles as the daemon's and the one-shot
+            # fallback's; write it before spawning so the fallback can never
+            # race the daemon's first tick.
+            printf 'GET /debug/vars HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' > "$run/live-req" 2>/dev/null
+            /koolshare/bin/start-stop-daemon -S -b -x /koolshare/k3xray/live-metrics.sh >/dev/null 2>&1
+        fi
+        live='{"ok":true}' ;;
     runtime-sample)
-        # The 1s live sample normally comes straight from the RAM daemon's
-        # file (live-metrics.sh writes /tmp/k3xray/live.json once a second).
-        # Reading it with the builtin costs no fork and no squashfs I/O, unlike
-        # running the whole sampling chain every second. Fall back to the real
-        # handler when the file is missing or stale (>5s old).
-        if [ -r /tmp/k3xray/live.json ]; then
-            read -r cand < /tmp/k3xray/live.json
+        # The 3 s live sample normally comes straight from the RAM daemon's
+        # file (live-metrics.sh writes /tmp/k3xray/live.json). Reading it with
+        # the builtin costs no fork and no squashfs I/O, unlike running the
+        # whole sampling chain. Fall back to the real handler when the file is
+        # missing or stale.
+        if [ -r "$run/live.json" ]; then
+            read -r cand < "$run/live.json"
             if [ -n "$cand" ]; then
                 livet=${cand#*\"t\":}; livet=${livet%%,*}
                 livei=${livet%.*}
                 case "$livei" in
                     ''|*[!0-9]*) ;;
                     *) read -r nowt _ < /proc/uptime
-                       [ "$(( ${nowt%.*} - livei ))" -le 5 ] 2>/dev/null && live=$cand ;;
+                       [ "$(( ${nowt%.*} - livei ))" -le 8 ] 2>/dev/null && live=$cand ;;
                 esac
             fi
         fi
         if [ -n "$live" ]; then :; else
             handler=/koolshare/k3xray/runtime-metrics.sh
-            # Self-heal: the UI polls this once a second, so if the daemon died
-            # the whole heavy chain runs every second until cron restarts it.
-            # Respawn it right away (single-instance, so this is a no-op when
-            # it is merely a slow tick).
-            lp=
-            [ -r /tmp/k3xray/live.pid ] && read -r lp _ < /tmp/k3xray/live.pid
-            if [ -z "$lp" ] || [ ! -d "/proc/$lp" ]; then
-                [ -x /koolshare/bin/start-stop-daemon ] &&
-                    /koolshare/bin/start-stop-daemon -S -b -x /koolshare/k3xray/live-metrics.sh >/dev/null 2>&1
-            fi
+            # Self-heal, but only for a tab that is actually open: without a
+            # fresh beat the daemon was stopped on purpose, and respawning it
+            # here would put the 1 Hz loop back on the CPU for nobody.
+            beat=
+            [ -r "$run/live.beat" ] && read -r beat < "$run/live.beat"
+            case "$beat" in
+                ''|*[!0-9]*) ;;
+                *) read -r nowt _ < /proc/uptime
+                   lp=
+                   [ -r "$run/live.pid" ] && read -r lp _ < "$run/live.pid"
+                   if [ "$(( ${nowt%.*} - beat ))" -le 25 ] &&
+                      { [ -z "$lp" ] || [ ! -d "/proc/$lp" ]; }; then
+                       [ -x /koolshare/bin/start-stop-daemon ] &&
+                           /koolshare/bin/start-stop-daemon -S -b -x /koolshare/k3xray/live-metrics.sh >/dev/null 2>&1
+                   fi ;;
+            esac
         fi ;;
-    runtime-metrics) handler=/koolshare/k3xray/runtime-metrics.sh ;;
     stability-start|stability-status) handler=/koolshare/k3xray/stability.sh ;;
     latency-sites|latency-probe) handler=/koolshare/k3xray/latency.sh ;;
     node-test-start|node-test-status) handler=/koolshare/k3xray/node-test.sh ;;
     sub-list|sub-get|sub-add|sub-save|sub-delete|sub-update|sub-page) handler=/koolshare/k3xray/subscription.sh ;;
     nodes-ids|nodes-delete|nodes-export|config-export|config-draft-new|config-draft-put|export-page) ;;
-    core-drop|queue|status|progress|activity-clear|list|list-page|get|save|sub-import|batch-import|batch-preview|draft-new|draft-put|draft-drop|custom-get|delete|select|mode|work-mode|proxy-mode|udp|options|stop|rules-start|rules-status) ;;
+    progress)
+        # The UI polls progress every few seconds for as long as the page is
+        # open (operation watcher even faster), so it doubles as the sampling
+        # daemon's heartbeat: no separate live-ping round-trip through the
+        # dispatcher. The beat only matters while the daemon runs, which is
+        # exactly when the 运行状态 tab is open (live-start/live-stop).
+        read -r bt _ < /proc/uptime
+        printf '%s\n' "${bt%.*}" > "$run/live.beat" 2>/dev/null ;;
+    core-drop|core-export|core-export-clear|update-apply|update-status|queue|status|activity-clear|list|list-page|get|save|sub-import|batch-import|batch-preview|draft-new|draft-put|draft-drop|custom-get|delete|select|mode|work-mode|proxy-mode|udp|options|stop|rules-start|rules-status) ;;
     *) exit 1 ;;
 esac
 if [ -n "$live" ]; then

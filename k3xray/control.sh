@@ -7,12 +7,12 @@ data=$root/data
 run=/tmp/k3xray
 jq=$root/jq
 core=$root/xray
-port=11852
-forced_port=11853
-dns_port=11854
-socks_port=11859
-lan_socks_port=11860
-metrics_port=11858
+port=10082
+forced_port=10087
+dns_port=10083
+socks_port=10085
+lan_socks_port=10086
+metrics_port=10084
 node_limit=128
 action=$1
 shift
@@ -681,6 +681,75 @@ list_node_page() {
     ' "$@"
 }
 
+# 自更新：校验浏览器上传的离线包（GitHub release 的 tar.gz），解包后在
+# 后台执行包内 install.sh。完整流程见 update-apply 分支注释。
+update_limit=67108864
+
+update_apply() {
+    local id=$1 size=$2 upload stage inode
+    case "$id" in ''|*[!0-9]*) error_state update; return 1 ;; esac
+    case "$size" in ''|*[!0-9]*) error_state update; return 1 ;; esac
+    upload=/tmp/upload/k3xray-update-$id.tar.gz
+    stage=/tmp/k3xray-update-$id
+    [ "$size" -gt 0 ] && [ "$size" -le "$update_limit" ] || { error_state update; return 1; }
+    # /_upload 落盘的文件必须原样存在（大小一致、非软链），且 gzip 流可读。
+    [ -f "$upload" ] && [ ! -L "$upload" ] &&
+        [ "$size" = "$(wc -c < "$upload" | tr -d ' ')" ] || { error_state update; return 1; }
+    tar -tzf "$upload" >/dev/null 2>&1 || { error_state update; return 1; }
+    rm -rf "$stage"
+    mkdir -p "$stage" || { error_state storage; return 1; }
+    tar -xzf "$upload" -C "$stage" 2>/dev/null || { error_state update; return 1; }
+    # 官方离线包按 Koolshare 惯例多包一层：顶层 k3xray/ 是包根（install.sh
+    # 在里面），里面又有一个同名 k3xray/ 放插件代码。目标布局是 install.sh
+    # 与插件目录都在 stage 根。注意两层同名，不能整体 rename（目标是 cwd
+    # 自己，rename 报 Directory not empty），只能逐项搬。
+    if [ ! -f "$stage/install.sh" ] && [ -f "$stage/k3xray/install.sh" ]; then
+        pkg=$stage/k3xray
+        for entry in "$pkg"/.[!.]* "$pkg"/*; do
+            case ${entry##*/} in k3xray) continue ;; esac
+            mv "$entry" "$stage/" 2>/dev/null
+        done
+        for entry in "$pkg"/k3xray/.[!.]* "$pkg"/k3xray/*; do
+            mv "$entry" "$stage/k3xray/" 2>/dev/null
+        done
+        rmdir "$pkg/k3xray" "$pkg" 2>/dev/null || true
+    fi
+    # 清单至少要有安装器和主控制脚本，防止拿别的 tar 包把插件覆盖坏。
+    # 混合布局：install.sh 在根、插件代码在 k3xray/；摊平后的官方包：
+    # 两者都在根。
+    [ -f "$stage/install.sh" ] || { rm -rf "$stage"; error_state update; return 1; }
+    [ -f "$stage/k3xray/control.sh" ] || [ -f "$stage/control.sh" ] || {
+        rm -rf "$stage"; error_state update; return 1;
+    }
+    chmod 755 "$stage/install.sh" 2>/dev/null || true
+    rm -f "$run/update-install.log"
+    # update.lock 挡住 hook.sh 的 watch：安装期间别把代理拉起来，新旧文件
+    # 混跑比停机几十秒难受得多。装完由下面的清理段删除。
+    : > "$run/update.lock"
+    (
+        sh "$stage/install.sh" > "$run/update-install.log" 2>&1 < /dev/null
+        rc=$?
+        rm -rf "$stage" "$run/update.lock"
+        echo "installer exit=$rc" >> "$run/update-install.log"
+    # 关键：必须关掉继承来的 fd（8=activity.lock、9=worker 互斥锁、7=杂项），
+    # 否则安装器带着这把排它锁去跑 install.sh，install.sh 里 control.sh stop
+    # 再 flock 同一把锁就死锁（install.sh 等 stop，stop 等锁，锁在祖父进程）。
+    # 同时 </dev/null 脱离 stdin，避免卡住 api 层的命令替换管道。
+    ) 7>&- 8>&- 9>&- &
+    echo $! > "$run/update.pid"
+    "$jq" -cn '{ok:true,started:true}'
+}
+
+update_status() {
+    local running=0 pid version logtail
+    pid=$(cat "$run/update.pid" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && running=1 ;; esac
+    version=$(dbus get softcenter_module_k3xray_version 2>/dev/null)
+    logtail=$(tail -c 600 "$run/update-install.log" 2>/dev/null | tr -d '\r' | tr '\n' ' ' | tail -c 200)
+    "$jq" -cn --arg version "$version" --argjson running "$running" --arg log "$logtail" \
+        '{ok:true,$version,$running,$log}'
+}
+
 case "$action" in
     status) status_json; exit $? ;;
     core-replace)
@@ -692,6 +761,36 @@ case "$action" in
     core-drop)
         if node_id "$1" && rm -f "$core_stage-$1.bin"; then echo '{"ok":true}'; exit 0; fi
         error_state core_upload ;;
+    core-export)
+        # 内核有 6.7MB，走 /_api 的 base64 回传装不下（payload 要拼进 URL），
+        # 所以拷一份到可写的 web 目录 /www/res（jffs），让浏览器直接下载。
+        # 扩展名必须是 httpd 白名单里的：.bin/.dat 一律 404，.zip 才原样输出
+        # （application/octet-stream，不被 gzip 改写）。前端下载时自己指定 .bin 文件名。
+        # 下载发起后由前端调 core-export-clear 删掉，不长期占 JFFS。
+        dest=/www/res/k3xray-core-export.zip
+        rm -f /www/res/k3xray-core-export.zip /www/res/k3xray-core-export.bin
+        if cp "$root/xray" "$dest" 2>/dev/null && chmod 644 "$dest" 2>/dev/null; then
+            size=$(wc -c < "$dest" | tr -d ' ')
+            "$jq" -cn --arg version "$(cat "$root/version")" --argjson size "${size:-0}" \
+                '{ok:true,$version,$size,url:"/res/k3xray-core-export.zip"}'
+            exit $?
+        fi
+        rm -f "$dest"
+        error_state storage ;;
+    core-export-clear)
+        if rm -f /www/res/k3xray-core-export.zip /www/res/k3xray-core-export.bin 2>/dev/null; then
+            echo '{"ok":true}'; exit 0
+        fi
+        error_state storage ;;
+    update-apply)
+        # 自更新：浏览器从 GitHub 下载好离线包并经 /_upload 传到这里。
+        # 这里只做校验、解包和拉起安装器（detached），真正的安装由包内的
+        # install.sh 在后台完成——它会把 control.sh 自己也替换掉，绝不能
+        # 在本进程里同步执行（脚本被覆盖时 ash 可能读到半新半旧的指令）。
+        # install.sh 自带停插件→拷贝→dbus 写版本→重启的完整流程，进度看
+        # update-install.log，完成与否由 update-status 以 dbus 版本为准。
+        if update_apply "$1" "$2"; then exit 0; fi ;;
+    update-status) update_status ;;
     draft-new) new_draft; exit $? ;;
     draft-put) if write_draft "$1" "$2" "$3"; then exit 0; fi ;;
     config-draft-new) new_draft config-draft; exit $? ;;

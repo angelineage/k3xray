@@ -33,7 +33,7 @@ worker() {
     mkdir "$dir" || { publish failed; return 1; }
     mknod "$dir/input" p || { rmdir "$dir"; publish failed; return 1; }
     exec 6<>"$dir/input"
-    openssl s_client -quiet -proxy 127.0.0.1:11859 -connect "$host:443" -servername "$host" \
+    openssl s_client -quiet -proxy 127.0.0.1:10085 -connect "$host:443" -servername "$host" \
         -verify_hostname "$host" -verify_return_error -CAfile /etc/ssl/certs/ca-certificates.crt \
         <"$dir/input" >"$dir/output" 2>/dev/null 6>&- 8>&- &
     client=$!

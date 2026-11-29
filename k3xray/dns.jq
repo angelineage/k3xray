@@ -22,5 +22,5 @@ else . end
 else . end
 
 | .stats = {}
-| .metrics = {listen:"127.0.0.1:11858"}
+| .metrics = {listen:"127.0.0.1:10084"}
 | .policy.system += {statsOutboundUplink:true, statsOutboundDownlink:true}

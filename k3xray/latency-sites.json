@@ -5,7 +5,7 @@
   {"id":"github","name":"GitHub","region":"国际","url":"https://github.com/"},
   {"id":"x","name":"X.com","region":"国际","url":"https://abs.twimg.com/favicons/twitter.3.ico","website":"https://x.com/"},
   {"id":"youtube","name":"YouTube","region":"国际","url":"https://www.youtube.com/"},
-  {"id":"openai","name":"OpenAI","region":"国际","url":"https://openai.com/"},
+  {"id":"openai","name":"ChatGPT","region":"国际","url":"https://chatgpt.com/"},
   {"id":"claude","name":"Claude","region":"国际","url":"https://claude.ai/","browserUrl":"https://assets-proxy.anthropic.com/claude-ai/v2/assets/v1/cd02a42d9-Vq_H3mgS.svg"},
   {"id":"gemini","name":"Gemini","region":"国际","url":"https://gemini.google.com/"}
 ]

@@ -118,10 +118,13 @@ body.k3-page { background-color: #21333e; }
 }
 .metric-up { color: var(--accent); }
 .metric-down { color: var(--success); }
-/* 60 秒趋势：历史数据与绘制全在浏览器里完成，路由器只出每秒一个样本 */
+/* 3 分钟趋势（60 点 × 3 秒）：历史数据与绘制全在浏览器里完成，路由器每 3 秒出一个样本，且只在本标签打开时采样 */
 .trend-panel { margin-top: 12px; }
 .trend-head { display: flex; align-items: baseline; justify-content: space-between; column-gap: 10px; row-gap: 3px; flex-wrap: wrap; }
 .trend-head h3 { margin: 0; font-size: 13px; }
+/* DNS 预置下拉的自定义行：主/次两个框横跨整行 */
+/* DNS 主/次下拉旁的自定义输入框：仅当选了「自定义…」才显示 */
+.dns-slot-input[hidden] { display: none; }
 .trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .trend-chart {
     min-width: 0; margin: 0; padding: 6px 9px 7px; background: var(--inset);
@@ -384,7 +387,9 @@ body.k3-page { background-color: #21333e; }
 .k3-panel .workmode-inline .mode-badge { margin-left: auto; }
 /* 这行的标签要和下拉、按钮同字号，否则一灰一小显得脱节 */
 .k3-panel .workmode-row > label { color: var(--ink); font-size: 14px; }
-.k3-panel .workmode-inline select { width: auto; min-width: 168px; max-width: 196px; margin-top: 0; }
+/* 下拉的宽度保持原样，只把字号和文字颜色对齐「分流与 DNS 设置」里的 #mode：
+   那里是 12px + muted（select 继承了 label 的颜色），这里原来是 14px + 正文色。 */
+.k3-panel .workmode-inline select { width: auto; min-width: 168px; max-width: 196px; margin-top: 0; font-size: 12px; color: var(--muted); }
 .k3-panel .field-grid .wide { grid-column: 1 / -1; }
 /* 操作列与同行表单控件底边对齐（工作模式等 标签+控件 两行结构） */
 .k3-panel .field-grid > .actions { align-items: flex-end; }
@@ -432,15 +437,27 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
 }
 @media (prefers-reduced-motion: reduce) { .k3-panel .toggle input::before { transition: none; } }
 
-.k3-panel .k3-versions #core-version {
+.k3-panel .k3-versions #core-version,
+.k3-panel .k3-versions #plugin-version {
     padding: 4px 9px;
     border-radius: 5px;
     border: 1px solid #627984;
     color: var(--accent);
     background: #30434c;
     font: 12px/1.45 Consolas, monospace;
+    cursor: pointer;
 }
-.k3-panel .k3-versions #core-version:hover:not(:disabled) { border-color: var(--accent); }
+.k3-panel .k3-versions #core-version:hover:not(:disabled),
+.k3-panel .k3-versions #plugin-version:hover:not(:disabled) { border-color: var(--accent); }
+.k3-panel .k3-versions #plugin-version.update-available {
+    border-color: #e6a23c;
+    color: #ffd28a;
+    animation: k3xray-update-pulse 1.6s ease-in-out infinite;
+}
+@keyframes k3xray-update-pulse {
+    0%, 100% { box-shadow: 0 0 0 0 #e6a23c60; }
+    50% { box-shadow: 0 0 0 4px #e6a23c30; }
+}
 #core-dialog {
     width: min(480px, calc(100vw - 24px));
     padding: 20px;
@@ -478,6 +495,8 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
 #core-file-meta.error { color: var(--danger); }
 .k3-panel .core-restart-note { margin: 7px 0 16px; }
 .k3-panel .core-dialog-actions { justify-content: flex-end; }
+/* 下载是另一个方向的出口，靠左放，与右侧的取消/替换分开 */
+#core-download { margin-inline-end: auto; }
 #operation-dialog[data-core-operation] { border-color: #64808d; }
 #operation-dialog[data-core-operation] #operation-title { font-size: 20px; }
 </style>
@@ -487,8 +506,8 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/popup.js"></script>
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
-    <script defer src="/res/k3xray-links.js?v=0.4.4"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0015"></script>
+    <script defer src="/res/k3xray-links.js?v=0.5.5"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0331"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
@@ -510,7 +529,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
             <label class="toggle"><input type="checkbox" id="enabled" role="switch" disabled><span>启用代理</span></label>
         </div>
         <div class="k3-versions">
-            <p id="plugin-version">插件 …</p>
+            <button type="button" id="plugin-version" title="检查新版本" disabled>插件 …</button>
             <button type="button" id="core-version" title="要不要换个大脑？" aria-haspopup="dialog" disabled>Xray …</button>
         </div>
     </header>
@@ -555,9 +574,9 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                 </dd>
             </div>
         </dl>
-        <div class="trend-panel" aria-label="最近 60 秒趋势">
+        <div class="trend-panel" aria-label="最近 3 分钟趋势">
             <div class="trend-head">
-                <h3>最近 60 秒</h3>
+                <h3>最近 3 分钟</h3>
             </div>
             <div class="trend-grid">
                 <figure class="trend-chart">
@@ -565,14 +584,14 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                         <span class="trend-legend" style="--series: #ffdc75"><i></i>CPU <small>峰值</small><b id="trend-label-cpu">—</b></span>
                         <span class="trend-legend" style="--series: #c9a7ff"><i></i>内存 <small>峰值</small><b id="trend-label-mem">—</b></span>
                     </figcaption>
-                    <canvas id="trend-resource" role="img" aria-label="最近 60 秒 CPU 与内存曲线"></canvas>
+                    <canvas id="trend-resource" role="img" aria-label="最近 3 分钟 CPU 与内存曲线"></canvas>
                 </figure>
                 <figure class="trend-chart">
                     <figcaption>
                         <span class="trend-legend" style="--series: #82d9ef"><i></i>上行 <small>峰值</small><b id="trend-label-up">—</b></span>
                         <span class="trend-legend" style="--series: #8de8ac"><i></i>下行 <small>峰值</small><b id="trend-label-down">—</b></span>
                     </figcaption>
-                    <canvas id="trend-net" role="img" aria-label="最近 60 秒上行与下行速率曲线"></canvas>
+                    <canvas id="trend-net" role="img" aria-label="最近 3 分钟上行与下行速率曲线"></canvas>
                 </figure>
             </div>
         </div>
@@ -687,13 +706,13 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
             <div id="guide-socks" class="mode-guide-block" hidden>
                 <dl class="mode-endpoint">
                     <div><dt>代理</dt><dd>SOCKS5 · 无认证</dd></div>
-                    <div><dt>地址</dt><dd><code id="guide-socks-host">—</code> : <code id="guide-socks-port">11860</code></dd></div>
+                    <div><dt>地址</dt><dd><code id="guide-socks-host">—</code> : <code id="guide-socks-port">10086</code></dd></div>
                 </dl>
                 <ol class="mode-steps">
                     <li>Windows / macOS / iOS / Android：系统网络设置里选 SOCKS5，填上面的地址与端口（手机在 Wi-Fi 高级设置里改）。</li>
                     <li>浏览器插件（SwitchyOmega 等）：选 SOCKS5，勾选“使用远程 DNS（socks5h）”避免 DNS 泄露。</li>
                 </ol>
-                <p class="hint">只有填了代理的设备走本机 Xray，其余设备仍经原网关上网。<code>11852 / 11853</code> 是内部端口，别填到客户端。</p>
+                <p class="hint">只有填了代理的设备走本机 Xray，其余设备仍经原网关上网。</p>
             </div>
             <div id="guide-gateway" class="mode-guide-block" hidden>
                 <ol class="mode-steps">
@@ -703,7 +722,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                 <p id="guide-gateway-warn" class="error" hidden>当前路由器工作在 AP / 中继模式：二层桥接下客户端流量不经过本机三层转发，透明代理不会生效。请改用「仅 SOCKS」，或把本机切回路由器模式后再用此模式。</p>
             </div>
             <div id="guide-off" class="mode-guide-block" hidden>
-                <p class="hint">代理已关闭。启用后按所选工作模式生效：网关模式自动接管，SOCKS 模式在 <code>11860</code> 端口等待客户端连接。</p>
+                <p class="hint">代理已关闭。启用后按所选工作模式生效：网关模式自动接管，SOCKS 模式在 <code>10086</code> 端口等待客户端连接。</p>
             </div>
         </div>
     </section>
@@ -724,16 +743,54 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                         <option value="web">80、443</option>
                     </select>
                 </label>
-                <label>国内 DNS
-                    <input id="china-dns" type="text" maxlength="385" autocomplete="off" spellcheck="false"
-                        aria-describedby="china-dns-error china-dns-hint" disabled>
-                    <small id="china-dns-hint" class="hint">留空即默认：优先宽带下发的 DNS，备选 119.28.28.28</small>
+                <label>国内 DNS（主）
+                    <select id="china-primary-sel" disabled>
+                        <option value="auto">自动（宽带下发的 DNS）</option>
+                        <option value="223.5.5.5">阿里公共 DNS</option>
+                        <option value="119.29.29.29">腾讯 DNSPod</option>
+                        <option value="114.114.114.114">114 DNS</option>
+                        <option value="custom">自定义…</option>
+                    </select>
+                    <input id="china-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
+                        aria-describedby="china-dns-error" disabled placeholder="例如 223.5.5.5" hidden>
+                    <small id="china-dns-hint" class="hint">自动＝优先宽带下发的 DNS</small>
+                </label>
+                <label>国内 DNS（次）
+                    <select id="china-secondary-sel" disabled>
+                        <option value="auto">自动（119.28.28.28）</option>
+                        <option value="223.6.6.6">阿里公共 DNS 备选</option>
+                        <option value="119.28.28.28">腾讯 DNSPod 公共</option>
+                        <option value="114.114.115.115">114 DNS 备选</option>
+                        <option value="none">无（不使用备选）</option>
+                        <option value="custom">自定义…</option>
+                    </select>
+                    <input id="china-secondary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
+                        aria-describedby="china-dns-error" disabled placeholder="可选，例如 223.6.6.6" hidden>
                     <small id="china-dns-error" class="dns-error error" hidden></small>
                 </label>
-                <label>可信 DNS
-                    <input id="trust-dns" type="text" maxlength="578" autocomplete="off" spellcheck="false"
-                        aria-describedby="trust-dns-error trust-dns-hint" disabled>
-                    <small id="trust-dns-hint" class="hint">留空即默认 DoH：8.8.8.8、1.0.0.1（经节点查询）</small>
+                <label>可信 DNS（主）
+                    <select id="trust-primary-sel" disabled>
+                        <option value="auto">自动（DoH 8.8.8.8 经节点）</option>
+                        <option value="https://8.8.8.8/dns-query">Google Public DNS（DoH）</option>
+                        <option value="https://1.1.1.1/dns-query">Cloudflare（DoH）</option>
+                        <option value="https://9.9.9.9/dns-query">Quad9（DoH）</option>
+                        <option value="custom">自定义…</option>
+                    </select>
+                    <input id="trust-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
+                        aria-describedby="trust-dns-error" disabled placeholder="例如 https://8.8.8.8/dns-query" hidden>
+                    <small id="trust-dns-hint" class="hint">自动＝默认 DoH：8.8.8.8、1.0.0.1（经节点查询）</small>
+                </label>
+                <label>可信 DNS（次）
+                    <select id="trust-secondary-sel" disabled>
+                        <option value="auto">自动（DoH 1.0.0.1 经节点）</option>
+                        <option value="https://1.0.0.1/dns-query">Cloudflare（DoH）</option>
+                        <option value="https://8.8.4.4/dns-query">Google 备选（DoH）</option>
+                        <option value="https://149.112.112.112/dns-query">Quad9 备选（DoH）</option>
+                        <option value="none">无（不使用备选）</option>
+                        <option value="custom">自定义…</option>
+                    </select>
+                    <input id="trust-secondary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
+                        aria-describedby="trust-dns-error" disabled placeholder="可选，例如 https://1.0.0.1/dns-query" hidden>
                     <small id="trust-dns-error" class="dns-error error" hidden></small>
                 </label>
             </div>
@@ -804,6 +861,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
         </label>
         <p class="hint core-restart-note">代理运行时，替换内核会断开当前连接。</p>
         <div class="actions core-dialog-actions">
+            <button type="button" id="core-download">下载当前内核</button>
             <button type="button" id="core-cancel">取消</button>
             <button class="primary" id="core-submit" type="submit" disabled>上传并替换</button>
         </div>

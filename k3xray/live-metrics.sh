@@ -1,16 +1,30 @@
 #!/bin/sh
-# K3 Xray live metrics daemon
-# Serves the 1s "running status" sample that the web UI polls.
+# K3 Xray live sample daemon - demand driven, 3 s per sample.
 #
-# Why a daemon: the previous design ran k3xray_api.sh -> runtime-metrics.sh on
-# every poll (1/s). Each invocation exec'd curl (libcurl+libssl+libcrypto) and
-# awk, and every exec of a dynamically linked binary re-reads its loader and
-# libs from squashfs, pushing [mtdblock4] to tens of percent CPU.
+# Three things changed after profiling the 0.5.4 plugin at ~29% CPU while the
+# router sat idle:
 #
-# Here the sampling loop lives in one long-lived shell. Inside the loop only
-# shell builtins (read / parameter expansion) and busybox applets (nc, sleep,
-# mv) plus awk from /tmp/k3xray-mem are used, so squashfs stays idle. The
-# result is written atomically to /tmp/k3xray/live.json (tmpfs) for the API.
+#  1. It is no longer always on. The web UI starts it when the 运行状态 tab
+#     becomes visible (live-start) and stops it when that tab is left or the
+#     page is hidden (live-stop). The heartbeat rides on the UI's existing
+#     progress poll (the API refreshes the beat on every progress call), so
+#     it costs no extra round-trip. The beat file also gives us a safety net:/n#     if the beats stop for 25 s -- browser closed,
+#     laptop asleep, session dropped -- the loop exits by itself, so a stale
+#     sampling loop can never keep burning CPU behind a closed page.
+#  2. The sample interval is 3 s instead of 1 s, and the node TCP probe (37
+#     processes through runtime-metrics.sh every 3 s) is now one small script
+#     every 60 s.
+#  3. No `[` anywhere in the loop. On this firmware ash was built without the
+#     test builtin, so `[ -f x ]` exec'd /usr/bin/[ -- one fork per test, and
+#     the VmRSS scan alone did ~20 of them per sample. `case` and $(( )) are
+#     builtins, so the whole tick now costs 4 forks: nc, awk, printf, usleep.
+#
+# Everything still happens in a single long-lived shell, so squashfs
+# (mtdblock4) stays idle: shell builtins plus /proc reads, one nc to the Xray
+# admin API, one awk to pull the two counters out of the expvar blob.
+#
+# Output is /tmp/k3xray/live.json (tmpfs), served to the browser as a static
+# file through the /www/res symlink created by hook.sh.
 
 umask 077
 export PATH=/koolshare/bin:/sbin:/usr/sbin:/bin:/usr/bin
@@ -21,8 +35,13 @@ export PATH
 
 run=/tmp/k3xray
 out=$run/live.json
+beatf=$run/live.beat
 pidf=$run/pid
 self=$run/live.pid
+req=$run/live-req
+res=$run/res
+
+[ -d "$run" ] || exit 1
 
 # Single instance by pid + starttime (field 20 after the ") " in /proc/PID/stat).
 if [ -r "$self" ]; then
@@ -43,128 +62,156 @@ mrest=${mst##*) }
 set -- $mrest
 printf '%s %s\n' "$$" "${20}" > "$self"
 
+# The request is fixed, so keep it in a file and let nc read it with a plain
+# redirection: a `printf | nc` pipeline would cost an extra process per tick.
+printf 'GET /debug/vars HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' > "$req"
+
 tick=0
 fails=0
-# /proc/uptime has 10ms resolution. Converting it to centiseconds lets the loop
-# pace itself to an exact 1.000s instead of "work + sleep 1", which drifted to
-# ~1.3-1.6s. That drift is what made the 1 Hz UI poll re-read the same sample
-# (rate/CPU blinking to 0 or "—"), so the two sides are locked here instead.
+# /proc/uptime has 10 ms resolution. Converting it to centiseconds lets the loop
+# pace itself to an exact interval instead of "work + sleep", which drifted and
+# made the UI re-read the same sample. Setting a global from a function avoids
+# the $( ) subshell that the old version forked twice a tick.
+NOW=0
+NOWT=0
 now_cs() {
-    local t f
-    read -r t _ < /proc/uptime
-    f=${t#*.}
-    t=${t%.*}
+    read -r NOWT _ < /proc/uptime
+    local f=${NOWT#*.} s=${NOWT%.*}
     case ${#f} in
         0) f=00 ;;
         1) f=${f}0 ;;
     esac
-    printf '%s%s' "$t" "$f"
+    NOW=$s$f
 }
+
+INTERVAL_CS=300     # 3 s between samples
+PROBE_EVERY=20      # ticks between node TCP probes -> 60 s
+BEAT_TTL=25         # seconds without a beat before the loop gives up
+
 while :; do
-    loop_start=$(now_cs)
-    ok=0
-    # Node TCP latency, refreshed every third tick (3s) by the same probe the
-    # API used to run. Doing it here means the status panel never has to call
-    # /_api, whose Softcenter dispatcher alone costs ~276 flash sectors per
-    # request. The probe writes node-tcp-last, so the value is read, not
-    # recomputed, on every tick.
-    if [ $((tick % 3)) -eq 0 ]; then
-        # A probe killed mid-flight (kill -9, reboot of the shell) would leave
-        # the lock behind and silently freeze the latency field, so age it out.
-        if [ -f "$run/tcp-probe.lock" ]; then
-            lk=$(date -r "$run/tcp-probe.lock" +%s 2>/dev/null)
-            if [ -n "$lk" ] && [ "$(( $(date +%s) - lk ))" -gt 20 ]; then
-                rm -f "$run/tcp-probe.lock"
-            fi
-        fi
-        if [ ! -f "$run/tcp-probe.lock" ]; then
-            : > "$run/tcp-probe.lock"
-            ( sh /koolshare/k3xray/runtime-metrics.sh runtime-metrics >/dev/null 2>&1
-              rm -f "$run/tcp-probe.lock" ) &
-        fi
-    fi
+    now_cs
+    loop_start=$NOW
+    secs=$((NOW / 100))
+
+    # Nobody is watching any more: clean up and go away rather than sample
+    # forever. live-start writes the first beat before it spawns us, so a fresh
+    # start always passes this check.
+    beat=
+    read -r beat < "$beatf" 2>/dev/null
+    case $beat in ''|*[!0-9]*) beat=0 ;; esac
+    case $(( secs - beat > BEAT_TTL )) in
+        1) rm -f "$out" "$self"; exit 0 ;;
+    esac
+
+    # Node TCP latency, refreshed every 60 s. A probe killed mid-flight
+    # (kill -9, reboot of the shell) would leave the lock behind and silently
+    # freeze the latency field, so the lock carries its own start time and is
+    # aged out -- reading that is free, while `date -r` forked twice a tick.
+    case $(( tick % PROBE_EVERY )) in
+        0)
+            lk=
+            read -r lk < "$run/tcp-probe.lock" 2>/dev/null
+            case $lk in ''|*[!0-9]*) lk=0 ;; esac
+            busy=0
+            case $lk in 0) ;; *) busy=$(( secs - lk <= 20 )) ;; esac
+            case $busy in
+                1) ;;   # a probe is already in flight
+                *) printf '%s' "$secs" > "$run/tcp-probe.lock"
+                   ( sh /koolshare/k3xray/tcp-probe.sh >/dev/null 2>&1
+                     rm -f "$run/tcp-probe.lock" ) & ;;
+            esac ;;
+    esac
     tcp=null
-    if [ -r "$run/node-tcp-last" ]; then
-        read -r tv < "$run/node-tcp-last" 2>/dev/null
-        [ -n "$tv" ] && tcp=$tv
-    fi
+    tv=
+    read -r tv < "$run/node-tcp-last" 2>/dev/null
+    case $tv in ''|*[!0-9]*) ;; *) tcp=$tv ;; esac
 
-    if read -r pid birth < "$pidf" 2>/dev/null && [ -r "/proc/$pid/stat" ]; then
-        read -r t _ < /proc/uptime
+    dns_pid=
+    read -r dns_pid _ < "$run/dns.pid" 2>/dev/null
+    pid=
+    birth=
+    read -r pid birth < "$pidf" 2>/dev/null
 
-        read -r cline < /proc/stat
-        set -- $cline
-        sys=$(( ${2:-0} + ${3:-0} + ${4:-0} + ${5:-0} + ${6:-0} + ${7:-0} + ${8:-0} + ${9:-0} ))
-
-        # The panel reports the *whole plugin*, not one process: the Xray core,
-        # the SmartDNS resolver it depends on, and this sampling daemon (the
-        # daemon is real plugin overhead, so hiding it would flatter the
-        # numbers). Only /proc is touched — three files per tick, no flash. The
-        # short-lived helpers (probes, backups) are sampled too rarely to matter
-        # and would just add spikes.
-        dns_pid=
-        [ -r "$run/dns.pid" ] && read -r dns_pid _ < "$run/dns.pid" 2>/dev/null
-        proc=0
-        rss=0
-        xrss=null
-        for p in "$pid" "$dns_pid" "$$"; do
-            [ -n "$p" ] && [ -r "/proc/$p/stat" ] || continue
-            if read -r pline < "/proc/$p/stat" 2>/dev/null; then
-                prest=${pline##*) }
-                set -- $prest
-                proc=$(( proc + ${12:-0} + ${13:-0} ))
-            fi
-            while read -r k v _; do
-                if [ "$k" = "VmRSS:" ]; then
+    # The panel reports the *whole plugin*, not one process: the Xray core, the
+    # SmartDNS resolver it depends on, and this sampling daemon (the daemon is
+    # real plugin overhead, so hiding it would flatter the numbers). Only /proc
+    # is touched -- five files per tick, no flash. The short-lived helpers
+    # (probes, backups) are sampled too rarely to matter.
+    proc=0
+    rss=0
+    xrss=null
+    alive=0
+    for p in "$pid" "$dns_pid" "$$"; do
+        case $p in ''|*[!0-9]*) continue ;; esac
+        pline=
+        read -r pline < "/proc/$p/stat" 2>/dev/null
+        case $pline in '') continue ;; esac
+        case $p in "$pid") alive=1 ;; esac
+        prest=${pline##*) }
+        set -- $prest
+        proc=$(( proc + ${12:-0} + ${13:-0} ))
+        while read -r k v _; do
+            case $k in
+                VmRSS:*)
                     rss=$(( rss + v * 1024 ))
-                    [ "$p" = "$pid" ] && xrss=$(( v * 1024 ))
-                    break
-                fi
-            done < "/proc/$p/status" 2>/dev/null
-        done
-        [ "$rss" -gt 0 ] || rss=null
+                    case $p in "$pid") xrss=$(( v * 1024 )) ;; esac
+                    break ;;
+            esac
+        done < "/proc/$p/status" 2>/dev/null
+    done
+    case $rss in 0) rss=null ;; esac
 
-        raw=$(printf 'GET /debug/vars HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' |
-            nc -w 1 127.0.0.1 11858 2>/dev/null)
-        if [ -n "$raw" ]; then
-            body=${raw#*\{}
-            [ "$body" = "$raw" ] && body= || body="{$body"
-            if [ -n "$body" ]; then
-                # Join every line first: the expvar payload is pretty-printed,
-                # so a per-line awk run would emit one result per line.
-                set -- $(printf '%s' "$body" | awk '
-                    { gsub(/[\r\n]/, ""); s = s $0 }
-                    END {
-                        n = split(s, u, "\"uplink\":"); up = 0
-                        for (i = 2; i <= n; i++) { v = u[i]; sub(/[^0-9].*/, "", v); up += v + 0 }
-                        n = split(s, d, "\"downlink\":"); down = 0
-                        for (i = 2; i <= n; i++) { v = d[i]; sub(/[^0-9].*/, "", v); down += v + 0 }
-                        printf "%.0f %.0f\n", up, down
-                    }')
-                up=${1:-0}; down=${2:-0}
-                ok=1
-            fi
-        fi
-    fi
+    sys=0
+    up=
+    down=
+    case $alive in
+        1)  read -r cline < /proc/stat
+            set -- $cline
+            sys=$(( ${2:-0} + ${3:-0} + ${4:-0} + ${5:-0} + ${6:-0} + ${7:-0} + ${8:-0} + ${9:-0} ))
+            t=$NOWT
+            # nc + awk in one pipeline writing straight to a file: no $( )
+            # wrapper around the pipeline, and the result never passes through
+            # the shell as a string.
+            nc -w 1 127.0.0.1 10084 < "$req" 2>/dev/null | awk '
+                { gsub(/[\r\n]/, ""); s = s $0 }
+                END {
+                    # The counters sit behind "uplink": / "downlink": keys and
+                    # both appear twice (direct, then node). Join first: the
+                    # expvar blob is pretty-printed, a per-line pass would see
+                    # each key alone.
+                    n = split(s, u, "\"uplink\":"); up = 0
+                    for (i = 2; i <= n; i++) { v = u[i]; sub(/[^0-9].*/, "", v); up += v + 0 }
+                    n = split(s, d, "\"downlink\":"); down = 0
+                    for (i = 2; i <= n; i++) { v = d[i]; sub(/[^0-9].*/, "", v); down += v + 0 }
+                    if (n < 2) exit
+                    printf "%.0f %.0f\n", up, down
+                }' > "$run/rates" 2>/dev/null
+            read -r up down < "$run/rates" 2>/dev/null
+            case $up in ''|*[!0-9]*) up= ;; esac ;;
+    esac
 
-    if [ "$ok" = 1 ]; then
-        fails=0
-        printf '{"up":%s,"down":%s,"cpuTicks":%s,"systemTicks":%s,"rss":%s,"xrss":%s,"ok":true,"available":true,"epoch":"%s-%s","t":%s,"tcp":%s}\n' \
-            "$up" "$down" "$proc" "$sys" "$rss" "$xrss" "$pid" "$birth" "$t" "$tcp" > "$out.tmp"
-        mv -f "$out.tmp" "$out"
-    else
-        # A single missed fetch (a dropped /debug/vars read) is not worth
-        # blanking the panel. Leaving the previous sample in place means the
-        # poller sees an unchanged timestamp and simply holds the last reading
-        # — no zero, no "—". Only after ~3 consecutive misses do we admit the
-        # sample is unavailable.
-        fails=$((fails + 1))
-        if [ "$fails" -ge 3 ]; then
-            printf '{"ok":true,"available":false}\n' > "$out.tmp"
-            mv -f "$out.tmp" "$out"
-        fi
-    fi
+    case $up in
+        '') fails=$((fails + 1))
+            # A single missed fetch (a dropped /debug/vars read) is not worth
+            # blanking the panel. Leaving the previous sample in place means
+            # the poller sees an unchanged timestamp and simply holds the last
+            # reading -- no zero, no "—". Only after ~3 consecutive misses do
+            # we admit the sample is unavailable.
+            case $(( fails >= 3 )) in
+                1) printf '{"ok":true,"available":false}\n' > "$out" ;;
+            esac ;;
+        *)  fails=0
+            # Direct overwrite instead of write-to-tmp+rename: mv is a fork per
+            # tick and the payload is ~170 bytes, which tmpfs writes in one go.
+            # The browser retries once if it ever catches a torn line.
+            printf '{"up":%s,"down":%s,"cpuTicks":%s,"systemTicks":%s,"rss":%s,"xrss":%s,"ok":true,"available":true,"epoch":"%s-%s","t":%s,"tcp":%s}\n' \
+                "$up" "${down:-0}" "$proc" "$sys" "$rss" "$xrss" "$pid" "$birth" "$t" "$tcp" > "$out" ;;
+    esac
+
     tick=$((tick + 1))
-    left=$((100 - ( $(now_cs) - loop_start )))
-    [ "$left" -gt 0 ] && usleep $((left * 10000))
+    now_cs
+    left=$((INTERVAL_CS - (NOW - loop_start)))
+    case $(( left > 0 )) in
+        1) usleep $((left * 10000)) ;;
+    esac
 done

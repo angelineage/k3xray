@@ -44,8 +44,9 @@ write_servers() {
             if [ "$group" = k3trust ]; then
                 printf ' -proxy k3node'
                 case "$address" in
-                    https://1.0.0.1/dns-query) tls_name=cloudflare-dns.com ;;
-                    https://8.8.8.8/dns-query) tls_name=dns.google ;;
+                    https://1.0.0.1/dns-query|https://1.1.1.1/dns-query) tls_name=cloudflare-dns.com ;;
+                    https://8.8.8.8/dns-query|https://8.8.4.4/dns-query) tls_name=dns.google ;;
+                    https://9.9.9.9/dns-query|https://149.112.112.112/dns-query) tls_name=dns.quad9.net ;;
                     *) tls_name= ;;
                 esac
                 if [ -n "$tls_name" ]; then

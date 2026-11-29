@@ -53,7 +53,7 @@ replace_core() (
     if [ -f "$data/nodes/$active.json" ]; then
         generate "$data/nodes/$active.json" "$mode" "$(rules_path)" || { error_state config; exit 1; }
     else
-        printf '%s\n' '{"stats":{},"metrics":{"listen":"127.0.0.1:11858"},"outbounds":[{"protocol":"freedom"}]}' > "$run/pending.json" ||
+        printf '%s\n' '{"stats":{},"metrics":{"listen":"127.0.0.1:10084"},"outbounds":[{"protocol":"freedom"}]}' > "$run/pending.json" ||
             { error_state storage; exit 1; }
     fi
     activity_note "校验 Xray $version 的代理配置"
