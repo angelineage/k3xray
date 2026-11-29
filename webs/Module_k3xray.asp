@@ -123,6 +123,8 @@ body.k3-page { background-color: #21333e; }
 .trend-head { display: flex; align-items: baseline; justify-content: space-between; column-gap: 10px; row-gap: 3px; flex-wrap: wrap; }
 .trend-head h3 { margin: 0; font-size: 13px; }
 /* DNS 预置下拉的自定义行：主/次两个框横跨整行 */
+/* 主、次两槽并排一行 */
+.dns-pair { display: flex; gap: 6px; }
 /* DNS 主/次一排两槽；选「自定义…」时该槽的下拉原地换成输入框+↩；
    ↩ 与下拉做等高（覆盖 .k3-panel button 的 min-height:28px） */
 .dns-slot { flex: 1; display: flex; min-width: 0; }
@@ -512,7 +514,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
     <script defer src="/res/k3xray-links.js?v=0.5.5"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0338"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0339"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
@@ -749,7 +751,8 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                     </select>
                 </label>
                 <label>国内 DNS
-                        <span class="dns-slot" data-kind="china" data-slot="primary">
+                        <span class="dns-pair">
+<span class="dns-slot" data-kind="china" data-slot="primary">
                             <select id="china-primary-sel" disabled>
                             <option value="auto" data-secondary="auto">自动（宽带下发）</option>
                             <option value="223.5.5.5" data-secondary="223.6.6.6">阿里公共 DNS</option>
@@ -774,11 +777,13 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                                 aria-describedby="china-dns-error" disabled placeholder="可选，例如 223.6.6.6；按 Esc 返回列表" hidden>
                             <button type="button" id="china-secondary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
                         </span>
+                        </span>
                     <small id="china-dns-hint" class="hint">自动＝优先宽带下发的 DNS，备选 119.28.28.28</small>
                     <small id="china-dns-error" class="dns-error error" hidden></small>
                 </label>
                 <label>可信 DNS
-                        <span class="dns-slot" data-kind="trust" data-slot="primary">
+                        <span class="dns-pair">
+<span class="dns-slot" data-kind="trust" data-slot="primary">
                             <select id="trust-primary-sel" disabled>
                             <option value="auto">自动（DoH 8.8.8.8 经节点）</option>
                             <option value="https://8.8.8.8/dns-query" data-secondary="https://8.8.4.4/dns-query">Google Public DNS（DoH）</option>
@@ -802,6 +807,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                             <input id="trust-secondary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
                                 aria-describedby="trust-dns-error" disabled placeholder="可选，例如 https://1.0.0.1/dns-query；按 Esc 返回列表" hidden>
                             <button type="button" id="trust-secondary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
+                        </span>
                         </span>
                     <small id="trust-dns-hint" class="hint">自动＝默认 DoH：8.8.8.8、1.0.0.1（经节点查询）</small>
                     <small id="trust-dns-error" class="dns-error error" hidden></small>
