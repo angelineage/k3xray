@@ -123,11 +123,13 @@ body.k3-page { background-color: #21333e; }
 .trend-head { display: flex; align-items: baseline; justify-content: space-between; column-gap: 10px; row-gap: 3px; flex-wrap: wrap; }
 .trend-head h3 { margin: 0; font-size: 13px; }
 /* DNS 预置下拉的自定义行：主/次两个框横跨整行 */
-/* DNS 主/次双下拉始终可见，一排两槽；选「自定义…」只是在该排下方
-   追加一个整行输入框，下拉永不隐藏 */
-.dns-pair { display: flex; gap: 6px; }
-.dns-pair select { flex: 1; min-width: 0; }
-.dns-slot-input[hidden] { display: none; }
+/* DNS 主/次一排两槽；选「自定义…」时该槽的下拉换成输入框+↩按钮，
+   仍占一行；点 ↩ 随时返回预置列表，不会有死胡同 */
+.dns-slot { flex: 1; display: flex; gap: 4px; min-width: 0; }
+.dns-slot select, .dns-slot input { flex: 1; min-width: 0; }
+.dns-slot .dns-back, .dns-slot .dns-slot-input[hidden] { display: none; }
+.dns-slot input + .dns-back:not([hidden]) { display: block; padding: 4px 7px; }
+.dns-slot select[hidden] { display: none; }
 .trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .trend-chart {
     min-width: 0; margin: 0; padding: 6px 9px 7px; background: var(--inset);
@@ -510,7 +512,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
     <script defer src="/res/k3xray-links.js?v=0.5.5"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0335"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0336"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
@@ -747,52 +749,60 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                     </select>
                 </label>
                 <label>国内 DNS
-                    <span class="dns-pair">
-                        <select id="china-primary-sel" disabled>
+                        <span class="dns-slot" data-kind="china" data-slot="primary">
+                            <select id="china-primary-sel" disabled>
                             <option value="auto" data-secondary="auto">自动（宽带下发）</option>
                             <option value="223.5.5.5" data-secondary="223.6.6.6">阿里公共 DNS</option>
                             <option value="119.29.29.29" data-secondary="119.28.28.28">腾讯 DNSPod</option>
                             <option value="114.114.114.114" data-secondary="114.114.115.115">114 DNS</option>
                             <option value="custom">自定义…</option>
-                        </select>
-                        <select id="china-secondary-sel" disabled>
+                            </select>
+                            <input id="china-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
+                                aria-describedby="china-dns-error" disabled placeholder="例如 223.5.5.5，或填 wan 用宽带 DNS" hidden>
+                            <button type="button" id="china-primary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
+                        </span>
+                        <span class="dns-slot" data-kind="china" data-slot="secondary">
+                            <select id="china-secondary-sel" disabled>
                             <option value="auto">自动（119.28.28.28）</option>
                             <option value="223.6.6.6">阿里备选</option>
                             <option value="119.28.28.28">腾讯 DNSPod</option>
                             <option value="114.114.115.115">114 备选</option>
                             <option value="none">无备选</option>
                             <option value="custom">自定义…</option>
-                        </select>
-                    </span>
-                    <input id="china-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
-                        aria-describedby="china-dns-error" disabled placeholder="主：例如 223.5.5.5，或填 wan 用宽带 DNS" hidden>
-                    <input id="china-secondary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
-                        aria-describedby="china-dns-error" disabled placeholder="次：可选，例如 223.6.6.6" hidden>
+                            </select>
+                            <input id="china-secondary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
+                                aria-describedby="china-dns-error" disabled placeholder="可选，例如 223.6.6.6" hidden>
+                            <button type="button" id="china-secondary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
+                        </span>
                     <small id="china-dns-hint" class="hint">自动＝优先宽带下发的 DNS，备选 119.28.28.28</small>
                     <small id="china-dns-error" class="dns-error error" hidden></small>
                 </label>
                 <label>可信 DNS
-                    <span class="dns-pair">
-                        <select id="trust-primary-sel" disabled>
+                        <span class="dns-slot" data-kind="trust" data-slot="primary">
+                            <select id="trust-primary-sel" disabled>
                             <option value="auto">自动（DoH 8.8.8.8 经节点）</option>
                             <option value="https://8.8.8.8/dns-query" data-secondary="https://8.8.4.4/dns-query">Google Public DNS（DoH）</option>
                             <option value="https://1.1.1.1/dns-query" data-secondary="https://1.0.0.1/dns-query">Cloudflare（DoH）</option>
                             <option value="https://9.9.9.9/dns-query" data-secondary="https://149.112.112.112/dns-query">Quad9（DoH）</option>
                             <option value="custom">自定义…</option>
-                        </select>
-                        <select id="trust-secondary-sel" disabled>
+                            </select>
+                            <input id="trust-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
+                                aria-describedby="trust-dns-error" disabled placeholder="例如 https://8.8.8.8/dns-query" hidden>
+                            <button type="button" id="trust-primary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
+                        </span>
+                        <span class="dns-slot" data-kind="trust" data-slot="secondary">
+                            <select id="trust-secondary-sel" disabled>
                             <option value="auto">自动（DoH 1.0.0.1 经节点）</option>
                             <option value="https://1.0.0.1/dns-query">Cloudflare</option>
                             <option value="https://8.8.4.4/dns-query">Google 备选</option>
                             <option value="https://149.112.112.112/dns-query">Quad9 备选</option>
                             <option value="none">无备选</option>
                             <option value="custom">自定义…</option>
-                        </select>
-                    </span>
-                    <input id="trust-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
-                        aria-describedby="trust-dns-error" disabled placeholder="主：例如 https://8.8.8.8/dns-query" hidden>
-                    <input id="trust-secondary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
-                        aria-describedby="trust-dns-error" disabled placeholder="次：可选，例如 https://1.0.0.1/dns-query" hidden>
+                            </select>
+                            <input id="trust-secondary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
+                                aria-describedby="trust-dns-error" disabled placeholder="可选，例如 https://1.0.0.1/dns-query" hidden>
+                            <button type="button" id="trust-secondary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
+                        </span>
                     <small id="trust-dns-hint" class="hint">自动＝默认 DoH：8.8.8.8、1.0.0.1（经节点查询）</small>
                     <small id="trust-dns-error" class="dns-error error" hidden></small>
                 </label>

@@ -155,6 +155,13 @@
                  autoP: "wan", autoS: "119.28.28.28" }
     };
 
+    // 自定义槽：下拉换输入框，↩ 按钮随时回到选择列表
+    function dnsSlotMode(selId, inputId, custom) {
+        element(selId).hidden = custom;
+        element(inputId).hidden = !custom;
+        element(inputId + "-back").hidden = !custom;
+    }
+
     function dnsSlotValue(selectId, inputId) {
         const chosen = element(selectId).value;
         if (chosen === "custom") return element(inputId).value.trim();
@@ -184,9 +191,8 @@
             }
         }
         select.value = matched;
-        // 下拉始终可见；选自定义只是在其下方追加输入框
         element(inputId).value = matched === "custom" ? value : "";
-        element(inputId).hidden = matched !== "custom";
+        dnsSlotMode(selectId, inputId, matched === "custom");
     }
 
     function dnsSet(kind, value) {
@@ -2064,25 +2070,35 @@
     });
     element("options").addEventListener("input", updateOptionsButton);
     element("options").addEventListener("change", updateOptionsButton);
-    // 四个 DNS 下拉：主次双下拉任何情况下都可见；某档选「自定义…」只是
-    // 在其下方追加一个输入框。主档选中预置方案（选项带 data-secondary）
-    // 时联动次档，一键填好整组。
+    // 四个 DNS 槽位：选「自定义…」该槽变成输入框+↩（点 ↩ 或按 Esc 回到
+    // 选择列表）；主档选中预置方案（选项带 data-secondary）时联动次档。
     for (const kind of ["china", "trust"]) {
         const c = dnsKinds[kind];
         for (const [sel, input] of [[c.selP, c.inP], [c.selS, c.inS]]) {
             element(sel).addEventListener("change", () => {
-                element(input).hidden = element(sel).value !== "custom";
+                dnsSlotMode(sel, input, element(sel).value === "custom");
                 if (sel === c.selP) {
                     const option = element(sel).selectedOptions[0];
                     const secondary = option?.dataset.secondary;
                     if (secondary) {
                         element(c.selS).value = secondary;
-                        element(c.inS).hidden = element(c.selS).value !== "custom";
+                        dnsSlotMode(c.selS, c.inS, secondary === "custom");
                     }
                 }
                 updateOptionsButton();
             });
             element(input).addEventListener("change", () => updateOptionsButton());
+            element(input + "-back").addEventListener("click", () => {
+                element(sel).value = sel === c.selP ? "auto" : "none";
+                dnsSlotMode(sel, input, false);
+                updateOptionsButton();
+            });
+            element(input).addEventListener("keydown", event => {
+                if (event.key !== "Escape") return;
+                element(sel).value = sel === c.selP ? "auto" : "none";
+                dnsSlotMode(sel, input, false);
+                updateOptionsButton();
+            });
         }
     }
     element("options").addEventListener("submit", event => {
