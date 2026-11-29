@@ -123,13 +123,13 @@ body.k3-page { background-color: #21333e; }
 .trend-head { display: flex; align-items: baseline; justify-content: space-between; column-gap: 10px; row-gap: 3px; flex-wrap: wrap; }
 .trend-head h3 { margin: 0; font-size: 13px; }
 /* DNS 预置下拉的自定义行：主/次两个框横跨整行 */
-/* DNS 主/次一排两槽；选「自定义…」时该槽的下拉换成输入框+↩按钮，
-   仍占一行；点 ↩ 随时返回预置列表，不会有死胡同 */
-.dns-slot { flex: 1; display: flex; gap: 4px; min-width: 0; }
+/* DNS 主/次一排两槽；选「自定义…」时该槽的下拉原地换成输入框+↩；
+   ↩ 与下拉做等高（覆盖 .k3-panel button 的 min-height:28px） */
+.dns-slot { flex: 1; display: flex; min-width: 0; }
 .dns-slot select, .dns-slot input { flex: 1; min-width: 0; }
-.dns-slot .dns-back, .dns-slot .dns-slot-input[hidden] { display: none; }
-.dns-slot input + .dns-back:not([hidden]) { display: block; padding: 4px 7px; }
-.dns-slot select[hidden] { display: none; }
+.dns-slot .dns-slot-input[hidden], .dns-slot select[hidden] { display: none; }
+.dns-slot .dns-back { display: none; min-height: 0; padding: 0 8px; align-self: stretch; }
+.dns-slot input + .dns-back:not([hidden]) { display: block; }
 .trend-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
 .trend-chart {
     min-width: 0; margin: 0; padding: 6px 9px 7px; background: var(--inset);
@@ -512,7 +512,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
     <script defer src="/res/k3xray-links.js?v=0.5.5"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0336"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0338"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
@@ -758,7 +758,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                             <option value="custom">自定义…</option>
                             </select>
                             <input id="china-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
-                                aria-describedby="china-dns-error" disabled placeholder="例如 223.5.5.5，或填 wan 用宽带 DNS" hidden>
+                                aria-describedby="china-dns-error" disabled placeholder="例如 223.5.5.5，或填 wan 用宽带 DNS；按 Esc 返回列表" hidden>
                             <button type="button" id="china-primary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
                         </span>
                         <span class="dns-slot" data-kind="china" data-slot="secondary">
@@ -771,7 +771,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                             <option value="custom">自定义…</option>
                             </select>
                             <input id="china-secondary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
-                                aria-describedby="china-dns-error" disabled placeholder="可选，例如 223.6.6.6" hidden>
+                                aria-describedby="china-dns-error" disabled placeholder="可选，例如 223.6.6.6；按 Esc 返回列表" hidden>
                             <button type="button" id="china-secondary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
                         </span>
                     <small id="china-dns-hint" class="hint">自动＝优先宽带下发的 DNS，备选 119.28.28.28</small>
@@ -787,7 +787,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                             <option value="custom">自定义…</option>
                             </select>
                             <input id="trust-primary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
-                                aria-describedby="trust-dns-error" disabled placeholder="例如 https://8.8.8.8/dns-query" hidden>
+                                aria-describedby="trust-dns-error" disabled placeholder="例如 https://8.8.8.8/dns-query；按 Esc 返回列表" hidden>
                             <button type="button" id="trust-primary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
                         </span>
                         <span class="dns-slot" data-kind="trust" data-slot="secondary">
@@ -800,7 +800,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                             <option value="custom">自定义…</option>
                             </select>
                             <input id="trust-secondary" class="dns-slot-input" type="text" maxlength="190" autocomplete="off" spellcheck="false"
-                                aria-describedby="trust-dns-error" disabled placeholder="可选，例如 https://1.0.0.1/dns-query" hidden>
+                                aria-describedby="trust-dns-error" disabled placeholder="可选，例如 https://1.0.0.1/dns-query；按 Esc 返回列表" hidden>
                             <button type="button" id="trust-secondary-back" class="dns-back" title="返回选择列表" hidden>↩</button>
                         </span>
                     <small id="trust-dns-hint" class="hint">自动＝默认 DoH：8.8.8.8、1.0.0.1（经节点查询）</small>
