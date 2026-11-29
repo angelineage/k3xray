@@ -49,7 +49,7 @@ finish_activity() {
             activity_note "${title}完成"
         else
             case "${job_error:-$(read_error)}" in
-                conflict) error='XWT 或 fancyss 正在运行' ;;
+                conflict) error='K3 Clash / fancyss 等代理插件正在运行，请先关闭' ;;
                 missing) error='未选中可用节点' ;;
                 port) error='代理或 DNS 监听端口已被占用' ;;
                 config) error='生成或校验核心配置失败' ;;

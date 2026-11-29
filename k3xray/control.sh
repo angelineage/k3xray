@@ -259,16 +259,30 @@ listeners_ready() {
     core_listeners_ready "$@" && dns_ready
 }
 
-other_proxy() {
-    [ "$(dbus get ss_basic_enable 2>/dev/null)" = 1 ] && return 0
-    # K3 Clash 与本插件互斥：精确匹配 mihomo 内核二进制的 argv[0]，
-    # 避免撞上 k3clash 的巡检脚本或含路径字样的其他命令行。
+# K3 Clash 与本插件都接管代理端口与 DNS，同时运行必然冲突。
+# 必须精确匹配 mihomo 内核二进制的 argv[0]：ps|grep 会撞上 k3clash 自己的
+# 巡检脚本、以及任何含路径字样的诊断命令行，造成「插件没开却提示冲突」。
+clash_running() {
     local d
     for d in /proc/[0-9]*; do
         [ "$(tr '\000' '\n' < "$d/cmdline" 2>/dev/null | head -n 1)" = \
             "/koolshare/k3clash/mihomo" ] && return 0
     done
     return 1
+}
+
+other_proxy() {
+    clash_running && return 0
+    [ "$(dbus get ss_basic_enable 2>/dev/null)" = 1 ]
+}
+
+# 当前冲突插件名，供界面置灰提示使用
+conflict_plugin() {
+    if clash_running; then
+        echo k3clash
+    elif [ "$(dbus get ss_basic_enable 2>/dev/null)" = 1 ]; then
+        echo fancyss
+    fi
 }
 
 launch_runtime() {
@@ -605,8 +619,9 @@ status_json() {
         --arg error "$(read_error)" --arg version "$(cat "$root/version")" \
         --arg plugin_version "$(dbus get softcenter_module_k3xray_version 2>/dev/null)" \
         --argjson conflict "$(if other_proxy; then echo true; else echo false; fi)" \
+        --arg conflict_by "$(conflict_plugin)" \
         '{ok:true,running:$running,active:$active,enabled:($enabled == 1),udp:($udp == 1),proxy_local:($proxy_local == 1),
-          $mode,$ports,kernel:"xwt",$dns,$china_dns,$error,$version,$plugin_version,$conflict,kernels:{xwt:$version},
+          $mode,$ports,kernel:"xwt",$dns,$china_dns,$error,$version,$plugin_version,$conflict,$conflict_by,kernels:{xwt:$version},
           $proxy_mode,$router_mode,$effective_mode,$lan_socks_port,
           dns_defaults:{trust:$default_trust_dns,china:$default_china_dns}}'
 }

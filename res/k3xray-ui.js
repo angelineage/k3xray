@@ -4,7 +4,7 @@
     const element = id => document.getElementById(id);
     const { format, parseSubscription } = window.K3XrayLinks;
     const messages = {
-        conflict: "请先停用正在运行的 Xray Web Tool / fancyss。",
+        conflict: "K3 Clash / fancyss 等代理插件正在运行，请先关闭后再启动。",
         firewall: "透明代理规则加载失败，已撤销本次规则。",
         config: "Xray 配置校验失败，请检查链接参数。",
         core: "核心启动失败，请查看 /tmp/k3xray/service.log。",
@@ -432,7 +432,8 @@
     function renderService() {
         const active = activeNode?.id === status.active ? activeNode : null;
         const state = status.running ? "运行中" : status.enabled ? "待恢复" : "已关闭";
-        element("status-text").textContent = state + (status.conflict ? " · fancyss / Xray Web Tool 已启用" : "");
+        element("status-text").textContent = state +
+            (status.conflict ? " · " + (status.conflict_by === "k3clash" ? "K3 Clash" : "fancyss") + " 已启用" : "");
         const name = element("service-node-name");
         if (name.dataset.node !== (active?.id || "")) {
             displayLatency(element("metric-tcp"));
@@ -452,7 +453,12 @@
         element("core-version").textContent = "Xray " + status.version;
         element("core-version").disabled = !status.version || busy;
         element("enabled").checked = !!status.enabled;
-        element("enabled").disabled = !nodeTotal || (status.conflict && !status.enabled);
+        // 互斥：冲突插件在跑时总开关置灰，悬停说明要先关谁
+        const conflictBlocked = !!status.conflict && !status.enabled;
+        element("enabled").disabled = !nodeTotal || conflictBlocked;
+        element("enabled").closest("label").title = conflictBlocked
+            ? (status.conflict_by === "k3clash" ? "K3 Clash" : "fancyss") + " 正在运行，请先关闭存在冲突的插件后再启动"
+            : "";
         if (!workModeDirty) element("proxy-mode").value = status.proxy_mode || "auto";
         if (!optionsDirty) {
             element("mode").value = status.mode || "global";

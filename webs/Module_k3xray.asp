@@ -12,20 +12,24 @@
 html { background-color: #21333e; }
 body.k3-page { background-color: #21333e; }
 
-/* 沿用梅林原生 .content 的三列骨架：17px 前导 + 202px 菜单 + 内容 */
+/* 与 K3 Clash 一致的 998px 定宽居中卡片；本插件不挂软件中心侧栏，直接单列铺满卡片 */
 .k3-layout {
     box-sizing: border-box;
     display: grid;
-    grid-template-columns: 17px 202px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     align-items: start;
     width: 998px;
     max-width: 100%;
     margin: 0 auto 20px;
 }
-.k3-layout:not(:has(#mainMenu > *)):not(:has(#subMenu > *)) { grid-template-columns: minmax(0, 1fr); }
-.k3-layout:not(:has(#mainMenu > *)):not(:has(#subMenu > *)) > .k3-gutter { display: none; }
-.k3-sidebar:has(#mainMenu:empty):has(#subMenu:empty), #tabMenu:empty, #footer:empty { display: none; }
-.k3-workspace { min-width: 0; margin-right: 15px; }
+.k3-gutter, .k3-sidebar { display: none; }
+/* 工具页不要梅林的顶栏和页脚：顶栏（ASUS RT-K3 / 退出 / 重启 / 语言）会顶出 233px 空白，页脚再压一条 16px。
+   与 K3 Clash 的清爽版式一致，只留「‹ 软件中心」返回 */
+#TopBanner, #footer, #tabMenu { display: none !important; }
+/* 梅林 general.js 会把 #tabMenu 与主面板包进一个匿名 div，并按顶栏高度写内联 margin-top（实测 -140px）；
+   顶栏隐藏后这个负边距会把「‹ 软件中心」和标题推出视口，这里强制归零 */
+.k3-workspace > div { margin-top: 0 !important; }
+.k3-workspace { min-width: 0; }
 
 .k3-panel {
     --surface: #34454e;
@@ -511,8 +515,8 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/popup.js"></script>
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
-    <script defer src="/res/k3xray-links.js?v=0.5.5"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.6.1&amp;rev=20261129-0341"></script>
+    <script defer src="/res/k3xray-links.js?v=0.5.6"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.5.6&amp;rev=20261130-0100"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
