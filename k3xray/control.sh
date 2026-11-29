@@ -260,7 +260,15 @@ listeners_ready() {
 }
 
 other_proxy() {
-    [ "$(dbus get ss_basic_enable 2>/dev/null)" = 1 ]
+    [ "$(dbus get ss_basic_enable 2>/dev/null)" = 1 ] && return 0
+    # K3 Clash 与本插件互斥：精确匹配 mihomo 内核二进制的 argv[0]，
+    # 避免撞上 k3clash 的巡检脚本或含路径字样的其他命令行。
+    local d
+    for d in /proc/[0-9]*; do
+        [ "$(tr '\000' '\n' < "$d/cmdline" 2>/dev/null | head -n 1)" = \
+            "/koolshare/k3clash/mihomo" ] && return 0
+    done
+    return 1
 }
 
 launch_runtime() {
