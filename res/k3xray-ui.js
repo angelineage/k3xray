@@ -159,7 +159,6 @@
     function dnsSlotMode(selId, inputId, custom) {
         element(selId).hidden = custom;
         element(inputId).hidden = !custom;
-        element(inputId + "-back").hidden = !custom;
     }
 
     function dnsSlotValue(selectId, inputId) {
@@ -2088,11 +2087,6 @@
                 updateOptionsButton();
             });
             element(input).addEventListener("change", () => updateOptionsButton());
-            element(input + "-back").addEventListener("click", () => {
-                element(sel).value = sel === c.selP ? "auto" : "none";
-                dnsSlotMode(sel, input, false);
-                updateOptionsButton();
-            });
             element(input).addEventListener("keydown", event => {
                 if (event.key !== "Escape") return;
                 element(sel).value = sel === c.selP ? "auto" : "none";
