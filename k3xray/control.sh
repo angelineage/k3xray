@@ -11,7 +11,7 @@ port=10082
 forced_port=10087
 dns_port=10083
 socks_port=10085
-lan_socks_port=10086
+lan_socks_port=7890
 metrics_port=10084
 node_limit=128
 action=$1
@@ -204,6 +204,15 @@ error_state() {
     return 1
 }
 
+# 巡检 cron 由总开关驱动：开则注册，关则注销且不留任何巡检进程。
+sync_watch_cron() {
+    if [ "${1:-$enabled}" = 1 ]; then
+        /usr/sbin/cru a K3XrayWatch '* * * * * /koolshare/k3xray/hook.sh' >/dev/null 2>&1
+    else
+        /usr/sbin/cru d K3XrayWatch >/dev/null 2>&1
+    fi
+}
+
 generate() {
     local kind=${2:-global} rules=${3:-$(rules_path)}
     local network=tcp trusted=${6-$resolver} china=${7-$china_dns} bypass=0 lan_socks=0
@@ -263,10 +272,17 @@ listeners_ready() {
 # 必须精确匹配 mihomo 内核二进制的 argv[0]：ps|grep 会撞上 k3clash 自己的
 # 巡检脚本、以及任何含路径字样的诊断命令行，造成「插件没开却提示冲突」。
 clash_running() {
-    local d
+    local d argv1 argv2
     for d in /proc/[0-9]*; do
-        [ "$(tr '\000' '\n' < "$d/cmdline" 2>/dev/null | head -n 1)" = \
-            "/koolshare/k3clash/mihomo" ] && return 0
+        argv1=$(tr '\000' '\n' < "$d/cmdline" 2>/dev/null | head -n 1)
+        [ "$argv1" = "/koolshare/k3clash/mihomo" ] || continue
+        # k3clash 每次加载 control.sh 都会短暂跑 mihomo -v 取版本串，
+        # 那不是代理内核：不能拿它判冲突，否则每分钟巡检会误杀本插件。
+        argv2=$(tr '\000' '\n' < "$d/cmdline" 2>/dev/null | sed -n '2p')
+        case "$argv2" in
+            -v|--version|version) continue ;;
+        esac
+        return 0
     done
     return 1
 }
@@ -467,6 +483,14 @@ apply_settings() {
     fi
     work_mode=$next_work
     rm -f "$data/active" "$run/error" "$run/live-pending"
+    sync_watch_cron "$next_enabled"
+    if [ "$next_enabled" = 0 ]; then
+        # 总开关关闭 = 零残留：采样器/心跳/缓存一律清掉，页面开着也不许复活。
+        local _lp
+        [ -r "$run/live.pid" ] && read -r _lp _ < "$run/live.pid"
+        case "$_lp" in ''|*[!0-9]*) ;; *) kill "$_lp" 2>/dev/null ;; esac
+        rm -f "$run/live.pid" "$run/live.beat" "$run/live.json" "$run/rates" "$run/live-req"
+    fi
     if [ "$next_enabled" = 0 ] && [ "$action" != stop ]; then
         activity_note '代理处于关闭状态，设置将在启用时生效'
     fi
@@ -488,11 +512,8 @@ reconcile() {
         stop_runtime
         return
     fi
-    if other_proxy; then
-        stop_runtime
-        error_state conflict
-        return 0
-    fi
+    # 互斥只在启动阶段检查（switch_runtime 里的『检查代理冲突』）。
+    # 巡检里不再轮询：对方的短命进程会造成误判，把本插件误杀。
     # 路由器工作模式只在启动时读取，这里不再比对 sw_mode：切换 AP/路由模式必然重启，
     # 重启后由 start 重新判定并生成对应配置。
     if [ "$(runtime_mode)" != gateway ] && [ -f "$run/firewall" ]; then

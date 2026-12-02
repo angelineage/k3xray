@@ -39,7 +39,7 @@
         custom: "请检查域名、IPv4 和 CIDR 格式，最多保存 512 条规则。",
         internal: "路由器未返回有效结果。"
     };
-    const workModeLabels = { auto: "自动", gateway: "网关透明代理", socks: "仅 SOCKS 代理" };
+    const workModeLabels = { auto: "自动", gateway: "透明代理", socks: "SOCKS" };
     const routerModeLabels = { gateway: "路由器（网关）模式", ap: "AP / 中继模式", unknown: "未知模式" };
     // 运行状态首行右侧只放一句摘要，详细说明在「插件设置」里，这里不重复。
     function workModeSummary() {
@@ -47,7 +47,7 @@
         const effective = status.effective_mode || (status.proxy_mode === "gateway" ? "gateway" : "socks");
         const routerShort = {gateway: "网关模式", ap: "AP 模式", unknown: "模式未知"};
         const target = effective === "socks"
-            ? "SOCKS " + (status.lan_socks_port || 10086)
+            ? "SOCKS " + (status.lan_socks_port || 7890)
             : "透明代理";
         return (routerShort[router] || router) + " · " + target;
     }
@@ -68,7 +68,6 @@
     let editing = "";
     let busy = false;
     let optionsDirty = false;
-    let workModeDirty = false;
     let ruleTimer;
     let activityTimer;
     let monitoring = false;
@@ -230,9 +229,13 @@
             element("proxy-local").checked ? "1" : "0", element("mode").value];
     }
 
-    function workModeValues() {
-        const value = element("proxy-mode").value;
-        return { value, saved: status.proxy_mode || "auto" };
+    function workModeButtons() {
+        const group = element("proxy-mode");
+        return group ? Array.from(group.querySelectorAll("button[data-value]")) : [];
+    }
+
+    function savedWorkMode() {
+        return status.proxy_mode || "auto";
     }
 
     function validDnsAddress(value, allowWan) {
@@ -279,11 +282,16 @@
             !!(status.enabled && status.conflict);
     }
 
-    function updateWorkModeButton() {
-        const { value, saved } = workModeValues();
-        const blocked = busy || !status.ok || !!(status.enabled && status.conflict);
-        element("apply-work-mode").disabled = blocked || value === saved;
-        element("proxy-mode").disabled = blocked;
+    function updateWorkModeButtons() {
+        // 总开关最高权限：关闭时按钮组整体锁死，连设置都不写。
+        const blocked = busy || !status.ok || !status.enabled || !!status.conflict;
+        const saved = savedWorkMode();
+        for (const button of workModeButtons()) {
+            button.disabled = blocked;
+            button.setAttribute("aria-pressed", button.dataset.value === saved ? "true" : "false");
+        }
+        const badge = element("workmode-badge");
+        if (badge) badge.title = !status.enabled ? "请先打开总开关再切换工作模式" : "";
     }
 
     function lanAddress() {
@@ -400,23 +408,21 @@
         })();
     }
 
-    // 按“即将生效”的模式渲染使用说明：自动模式下按路由器实际模式预览。
+    // 按当前生效的模式渲染使用说明：自动模式下按路由器实际模式预览。
     function renderWorkModeGuide() {
         if (!element("workmode-guide")) return;
         const router = status.router_mode || "unknown";
-        const saved = status.proxy_mode || "auto";
-        const chosen = element("proxy-mode").value || saved;
+        const chosen = savedWorkMode();
         const effective = status.effective_mode || (router === "gateway" ? "gateway" : "socks");
         const preview = chosen === "auto" ? (router === "gateway" ? "gateway" : "socks") : chosen;
         const host = lanAddress();
-        const port = status.lan_socks_port || 10086;
+        const port = status.lan_socks_port || 7890;
 
         // 徽标一次说清「路由器是什么模式 + 现在怎么用」，下面就不再单独写一行摘要。
         const routerShort = {gateway: "网关模式", ap: "AP 模式", unknown: "模式未知"};
         const badge = element("workmode-badge");
         badge.textContent = status.enabled === false ? "已关闭" :
-            (routerShort[router] || router) + " · " + (workModeLabels[effective] || effective) +
-            (chosen !== saved ? " · 待应用" : "");
+            (routerShort[router] || router) + " · " + (workModeLabels[effective] || effective);
         badge.dataset.state = status.enabled === false ? "off" : effective;
 
 
@@ -459,7 +465,7 @@
         element("enabled").closest("label").title = conflictBlocked
             ? (status.conflict_by === "k3clash" ? "K3 Clash" : "fancyss") + " 正在运行，请先关闭存在冲突的插件后再启动"
             : "";
-        if (!workModeDirty) element("proxy-mode").value = status.proxy_mode || "auto";
+        updateWorkModeButtons();
         if (!optionsDirty) {
             element("mode").value = status.mode || "global";
             element("udp").checked = status.udp !== false;
@@ -495,7 +501,7 @@
             localToggle.parentElement.title = "勾选后路由器自身发出的流量也走代理";
         }
         updateOptionsButton();
-        updateWorkModeButton();
+        updateWorkModeButtons();
     }
 
     function nodeName(node) {
@@ -802,11 +808,12 @@
             if (action === "config-import") appendOperationNote("正在上传备份文件");
             const values = await Promise.all(args);
             const { job } = await rpc("queue", action, ...values);
-            for (const id of ["enabled", "udp", "proxy-local", "mode", "proxy-mode", "apply-work-mode", "ports",
+            for (const id of ["enabled", "udp", "proxy-local", "mode", "ports",
                 "china-primary-sel", "china-primary", "china-secondary-sel", "china-secondary",
                 "trust-primary-sel", "trust-primary", "trust-secondary-sel", "trust-secondary", "save-options"]) {
                 element(id).disabled = true;
             }
+            for (const button of workModeButtons()) button.disabled = true;
             const result = await waitForOperation(job, action, view);
             if (view.visible) {
                 const message = action === "options" ? "设置已保存" : action === "config-import" ? "配置已导入" :
@@ -868,6 +875,7 @@
                 element("core-version").disabled = !status.version;
                 element("node-save").disabled = false;
                 updateOptionsButton();
+                updateWorkModeButtons();
             }
         }
     }
@@ -2074,21 +2082,18 @@
             await applyActivity(enable ? "start" : "stop");
         }, true);
     });
-    element("proxy-mode").addEventListener("change", () => {
-        workModeDirty = true;
-        renderWorkModeGuide();
-        updateWorkModeButton();
-    });
-    element("apply-work-mode").addEventListener("click", () => {
-        const { value } = workModeValues();
-        if (element("apply-work-mode").disabled) return;
-        trigger(async () => {
-            await applyActivity("work-mode", value);
-            workModeDirty = false;
-            status = await rpc("status");
-            renderService();
-        }, true, error => feedback(uiError(error), true));
-    });
+    for (const button of workModeButtons()) {
+        button.addEventListener("click", () => {
+            if (button.disabled) return;
+            const value = button.dataset.value;
+            if (value === savedWorkMode()) return;
+            trigger(async () => {
+                await applyActivity("work-mode", value);
+                status = await rpc("status");
+                renderService();
+            }, true, error => feedback(uiError(error), true));
+        });
+    }
     element("options").addEventListener("input", updateOptionsButton);
     element("options").addEventListener("change", updateOptionsButton);
     // 四个 DNS 槽位：选「自定义…」该槽变成输入框+↩（点 ↩ 或按 Esc 回到

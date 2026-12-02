@@ -394,11 +394,19 @@ body.k3-page { background-color: #21333e; }
 .k3-panel .workmode-row { grid-template-columns: auto minmax(0, 1fr); align-items: center; margin: 4px 0; }
 .k3-panel .workmode-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .k3-panel .workmode-inline .mode-badge { margin-left: auto; }
-/* 这行的标签要和下拉、按钮同字号，否则一灰一小显得脱节 */
-.k3-panel .workmode-row > label { color: var(--ink); font-size: 14px; }
-/* 下拉的宽度保持原样，只把字号和文字颜色对齐「分流与 DNS 设置」里的 #mode：
-   那里是 12px + muted（select 继承了 label 的颜色），这里原来是 14px + 正文色。 */
-.k3-panel .workmode-inline select { width: auto; min-width: 168px; max-width: 196px; margin-top: 0; font-size: 12px; color: var(--muted); }
+/* 这行的标签要和按钮同字号，否则一灰一小显得脱节 */
+.k3-panel .workmode-row > label, .k3-panel .workmode-row > .workmode-label { color: var(--ink); font-size: 14px; }
+/* 三段式按钮：选中态高亮，未选中描边；总开关关闭时整体置灰不可点 */
+.k3-panel .mode-segment { display: inline-flex; margin-top: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--inset); }
+.k3-panel .mode-segment button {
+    margin: 0; padding: 5px 12px; border: 0; border-right: 1px solid var(--line);
+    background: transparent; color: var(--muted); font-size: 12px; line-height: 1.4;
+    cursor: pointer; white-space: nowrap;
+}
+.k3-panel .mode-segment button:last-child { border-right: 0; }
+.k3-panel .mode-segment button:hover:not(:disabled) { background: #2b3c44; color: var(--ink); }
+.k3-panel .mode-segment button[aria-pressed="true"] { background: #2f6b86; color: #eaf7ff; font-weight: 700; }
+.k3-panel .mode-segment button:disabled { cursor: not-allowed; opacity: .45; }
 .k3-panel .field-grid .wide { grid-column: 1 / -1; }
 /* 操作列与同行表单控件底边对齐（工作模式等 标签+控件 两行结构） */
 .k3-panel .field-grid > .actions { align-items: flex-end; }
@@ -700,14 +708,13 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <div id="settings-panel" role="tabpanel" aria-labelledby="settings-tab" hidden>
     <section aria-label="工作模式">
         <div class="field-grid workmode-row">
-            <label for="proxy-mode" title="自动：AP / 中继模式用 SOCKS，主路由模式用透明代理">工作模式</label>
+            <span class="workmode-label" title="自动：AP / 中继模式用 SOCKS，主路由模式用透明代理">工作模式</span>
             <div class="workmode-inline">
-                <select id="proxy-mode" disabled>
-                    <option value="auto">自动</option>
-                    <option value="gateway">网关透明代理</option>
-                    <option value="socks">仅 SOCKS</option>
-                </select>
-                <button class="primary" id="apply-work-mode" type="button" disabled>应用模式</button>
+                <div id="proxy-mode" class="mode-segment" role="group" aria-label="工作模式">
+                    <button type="button" data-value="auto" disabled>自动</button>
+                    <button type="button" data-value="gateway" disabled>透明代理</button>
+                    <button type="button" data-value="socks" disabled>SOCKS</button>
+                </div>
                 <span id="workmode-badge" class="mode-badge">—</span>
             </div>
         </div>
@@ -715,7 +722,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
             <div id="guide-socks" class="mode-guide-block" hidden>
                 <dl class="mode-endpoint">
                     <div><dt>代理</dt><dd>SOCKS5 · 无认证</dd></div>
-                    <div><dt>地址</dt><dd><code id="guide-socks-host">—</code> : <code id="guide-socks-port">10086</code></dd></div>
+                    <div><dt>地址</dt><dd><code id="guide-socks-host">—</code> : <code id="guide-socks-port">7890</code></dd></div>
                 </dl>
                 <ol class="mode-steps">
                     <li>Windows / macOS / iOS / Android：系统网络设置里选 SOCKS5，填上面的地址与端口（手机在 Wi-Fi 高级设置里改）。</li>
@@ -728,10 +735,10 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                     <li>客户端默认网关指向本机 LAN 地址 <code id="guide-gw-host">—</code>；本机作主路由时保持 DHCP 自动获取即可。</li>
                     <li>流量由防火墙自动接管，客户端不用填代理；路由器自身的流量由「代理本机流量」决定。</li>
                 </ol>
-                <p id="guide-gateway-warn" class="error" hidden>当前路由器工作在 AP / 中继模式：二层桥接下客户端流量不经过本机三层转发，透明代理不会生效。请改用「仅 SOCKS」，或把本机切回路由器模式后再用此模式。</p>
+                <p id="guide-gateway-warn" class="error" hidden>当前路由器工作在 AP / 中继模式：二层桥接下客户端流量不经过本机三层转发，透明代理不会生效。请改用「SOCKS」，或把本机切回路由器模式后再用此模式。</p>
             </div>
             <div id="guide-off" class="mode-guide-block" hidden>
-                <p class="hint">代理已关闭。启用后按所选工作模式生效：网关模式自动接管，SOCKS 模式在 <code>10086</code> 端口等待客户端连接。</p>
+                <p class="hint">代理已关闭。启用后按所选工作模式生效：网关模式自动接管，SOCKS 模式在 <code>7890</code> 端口等待客户端连接。</p>
             </div>
         </div>
     </section>

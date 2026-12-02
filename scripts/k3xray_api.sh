@@ -7,6 +7,22 @@ action=$2
 handler=/koolshare/k3xray/control.sh
 live=
 run=/tmp/k3xray
+
+# 铁律：总开关关闭时，任何相关进程都不得起来或常驻后台。
+# Web 页面打开/心跳新鲜都不构成例外——一律就地清掉采样器并拒绝自愈。
+xray_enabled() {
+    /koolshare/k3xray/jq -e '.enabled == 1' /koolshare/k3xray/data/settings.json >/dev/null 2>&1
+}
+kill_live() {
+    local lp
+    [ -r "$run/live.pid" ] && read -r lp _ < "$run/live.pid"
+    case "$lp" in ''|*[!0-9]*) ;; *) kill "$lp" 2>/dev/null ;; esac
+    rm -f "$run/live.pid" "$run/live.beat" "$run/live.json" "$run/rates" "$run/live-req"
+}
+case "$action" in
+    live-start|live-ping|live-stop|runtime-sample)
+        xray_enabled || { kill_live; printf '{"ok":false,"error":"disabled"}'; exit 0; } ;;
+esac
 case "$action" in
     start) action=start-async ;;
     live-start|live-ping|live-stop)
