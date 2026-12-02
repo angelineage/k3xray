@@ -57,7 +57,7 @@ else:
 body = ("## K3 Xray %s\n\nKoolshare 梅林（RT-AC3100 / K3，armv7l）Xray 插件。\n\n"
         "### 本版变更\n%s\n\n"
         "### 安装\n软件中心 → 离线安装 → 上传 `%s`。\n安装保留已有节点、订阅与规则快照。\n\n"
-        "### 说明\n- 端口 10082~10087 为内部端口，客户端只需填 SOCKS 端口 10086\n"
+        "### 说明\n- 端口 10082~10087 为内部端口，客户端只需填 SOCKS 端口 7890\n"
         "- 与 K3 Clash 互斥：冲突插件运行时总开关置灰\n") % (ver, notes, "k3xray-offline-install-" + ver + ".tar.gz")
 print(json.dumps({"tag_name": "v" + ver, "name": "v" + ver, "body": body,
                   "draft": False, "prerelease": False}, ensure_ascii=False))

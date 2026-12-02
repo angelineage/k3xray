@@ -524,7 +524,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
     <script defer src="/res/k3xray-links.js?v=0.5.6"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.5.6&amp;rev=20261130-0100"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.5.7&amp;rev=20261203-0045"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
