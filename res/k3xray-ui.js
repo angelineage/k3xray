@@ -299,10 +299,10 @@
     }
 
     // ---- 插件自更新 -----------------------------------------------
-    // 版本号按钮兼任更新入口：进入页面时浏览器直接问 GitHub 的 releases
-    // API（不走路由器，CORS 对 api.github.com 开放），仓库版本比当前新就
-    // 高亮按钮；点击后浏览器下载 release 资产、经 /_upload 传给路由器，
-    // 由后端 update-apply 校验解包并在后台跑包内 install.sh。
+    // 检查与下载都在路由器端执行：进入页面时向后端要一次即时检查结果，
+    // hook 巡检在总开关开启期间每 2 小时复查一次；下载经透明代理拉取
+    // release 资产（github 域名在分流名单内），完成后 update-apply 校验
+    // 解包并在后台跑包内 install.sh。总开关关闭时一切检查停止。
     const githubRepo = "angelineage/k3xray";
     let updateInfo;
     let updateChecking;
@@ -319,19 +319,20 @@
     }
 
     async function checkUpdate() {
-        if (updateChecking || updateInfo || busy) return;
+        if (busy || updateChecking) return;
         updateChecking = true;
         const button = element("plugin-version");
         try {
-            const response = await fetch("https://api.github.com/repos/" + githubRepo + "/releases/latest",
-                {cache: "no-store"});
-            if (!response.ok) throw new Error("release api " + response.status);
-            const release = await response.json();
-            const tag = String(release.tag_name || "").replace(/^v/, "");
-            const asset = (release.assets || []).find(item => /\.tar\.gz$/.test(item.name));
-            if (!tag || !asset || !compareVersion(tag, status.plugin_version)) return;
-            updateInfo = {version: tag, url: asset.browser_download_url, size: asset.size};
-            renderService();
+            const result = await rpc("update-check");
+            updateInfo = undefined;
+            if (result.ok && compareVersion(result.version, status.plugin_version) > 0) {
+                updateInfo = {version: result.version, url: result.url, size: result.size};
+                renderService();
+            } else if (result.ok) {
+                button.title = "已是最新版本 v" + (status.plugin_version || "");
+            } else {
+                throw new Error(result.error || "check failed");
+            }
         } catch {
             button.title = "检查更新失败，稍后再点这里重试";
         } finally {
@@ -372,16 +373,27 @@
         beginOperation("update");
         void (async () => {
             try {
-                appendOperationNote("正在下载 v" + info.version + " 的离线包…");
-                const response = await fetch(info.url, {cache: "no-store"});
-                if (!response.ok) throw new Error("下载失败（" + response.status + "）");
-                const blob = await response.blob();
-                if (info.size && blob.size !== info.size) throw new Error("下载不完整，请重试。");
-                appendOperationNote("下载完成（" + (blob.size / 1048576).toFixed(1) + " MB），上传到路由器…");
-                const id = await uploadUpdate(blob);
-                appendOperationNote("路由器校验并解包…");
-                await rpc("update-apply", id, String(blob.size));
-                // 安装器在后台跑：dbus 版本变化即成功；它退出但版本没变就是失败。
+                appendOperationNote("路由器正在下载 v" + info.version + " 更新包（优先走代理）…");
+                await rpc("update-download");
+                let pkgId = "";
+                let pkgSize = 0;
+                const dlDeadline = Date.now() + 420000;
+                for (;;) {
+                    await new Promise(resolve => setTimeout(resolve, 2500));
+                    let state;
+                    try { state = await rpc("update-status"); } catch { continue; }
+                    const dl = state.download || {};
+                    if (dl.error) throw new Error("下载失败：" + dl.error);
+                    if (dl.ready && dl.id) {
+                        pkgId = dl.id;
+                        pkgSize = dl.size || 0;
+                        appendOperationNote("下载完成（" + (pkgSize / 1048576).toFixed(1) + " MB），校验并安装…");
+                        break;
+                    }
+                    if (!dl.running) throw new Error("下载中断，请重试或改用离线安装");
+                    if (Date.now() > dlDeadline) throw new Error("下载超时，请重试或改用离线安装");
+                }
+                await rpc("update-apply", pkgId, String(pkgSize));
                 const deadline = Date.now() + 240000;
                 for (;;) {
                     await new Promise(resolve => setTimeout(resolve, 2500));
@@ -475,7 +487,13 @@
             dnsSet("trust", status.dns || "");
         }
         const summary = status.enabled ? workModeSummary() : "代理已关闭";
-        if (element("run-mode")) element("run-mode").textContent = summary;
+        if (element("run-mode")) {
+            const runMode = element("run-mode");
+            runMode.textContent = summary;
+            // 与插件设置里的工作模式徽章同款：off 黄 / socks 蓝 / gateway 绿
+            runMode.dataset.state = !status.enabled ? "off"
+                : ((status.effective_mode || (status.router_mode === "gateway" ? "gateway" : "socks")) === "socks" ? "socks" : "gateway");
+        }
         renderWorkModeGuide();
         if (status.dns_defaults) {
             for (const group of ["china", "trust"]) {

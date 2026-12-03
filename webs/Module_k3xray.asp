@@ -566,7 +566,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                     <span id="metric-tcp" class="service-node-latency" title="路由器与当前节点端口建立 TCP 连接的时间">—</span>
                 </span>
             </p>
-            <p id="run-mode" class="service-mode" role="status"></p>
+            <p id="run-mode" class="service-mode mode-badge" role="status"></p>
         </div>
         <dl class="runtime-metrics" aria-label="插件运行指标">
             <div class="runtime-metric">

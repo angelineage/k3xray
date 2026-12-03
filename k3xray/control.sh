@@ -484,12 +484,16 @@ apply_settings() {
     work_mode=$next_work
     rm -f "$data/active" "$run/error" "$run/live-pending"
     sync_watch_cron "$next_enabled"
+    if [ "$next_enabled" = 1 ]; then
+        ( exec 8>&-; "$root/control.sh" update-check >/dev/null 2>&1 ) &
+    fi
     if [ "$next_enabled" = 0 ]; then
         # 总开关关闭 = 零残留：采样器/心跳/缓存一律清掉，页面开着也不许复活。
         local _lp
         [ -r "$run/live.pid" ] && read -r _lp _ < "$run/live.pid"
         case "$_lp" in ''|*[!0-9]*) ;; *) kill "$_lp" 2>/dev/null ;; esac
         rm -f "$run/live.pid" "$run/live.beat" "$run/live.json" "$run/rates" "$run/live-req"
+        rm -f "$run/update-check.ts" "$run/update-info.json" "$run/update-dl.pid" "$run/update-dl.id" "$run/update-dl.error"
     fi
     if [ "$next_enabled" = 0 ] && [ "$action" != stop ]; then
         activity_note '代理处于关闭状态，设置将在启用时生效'
@@ -784,14 +788,70 @@ update_apply() {
     "$jq" -cn '{ok:true,started:true}'
 }
 
+# ---- 插件自更新：检查与下载（路由器端执行，流量经透明代理按分流走） ----
+gh_fetch() {
+    # $1=URL $2=输出文件 $3=最长秒数。github 相关域名在分流名单内，
+    # 本机出站被透明代理接管（proxy_local=1），无需给 curl 配代理参数。
+    curl -sL --connect-timeout 8 --max-time "${3:-20}" -o "$2" "$1" 2>/dev/null && [ -s "$2" ]
+}
+
+update_check() {
+    local tmp=$run/gh-release.json tag url size
+    gh_fetch 'https://api.github.com/repos/angelineage/k3xray/releases/latest' "$tmp" 20 || return 1
+    tag=$("$jq" -r '.tag_name // empty | sub("^v";"")' "$tmp" 2>/dev/null)
+    [ -n "$tag" ] || { rm -f "$tmp"; return 1; }
+    url=$("$jq" -r '[.assets[]? | select(.name | test("\\.tar\\.gz$"))][0].browser_download_url // empty' "$tmp" 2>/dev/null)
+    size=$("$jq" -r '[.assets[]? | select(.name | test("\\.tar\\.gz$"))][0].size // 0' "$tmp" 2>/dev/null)
+    rm -f "$tmp"
+    case "$url" in https://*) ;; *) return 1 ;; esac
+    "$jq" -cn --arg version "$tag" --arg url "$url" --argjson size "${size:-0}" \
+        --arg current "$(dbus get softcenter_module_k3xray_version 2>/dev/null)" \
+        --argjson checked_at "$(date +%s)" \
+        '{version:$version,url:$url,size:$size,current:$current,checked_at:$checked_at}' \
+        > "$run/update-info.new" && mv -f "$run/update-info.new" "$run/update-info.json"
+}
+
+update_download() {
+    local url size got id dest=$run/update-pkg.tar.gz
+    url=$("$jq" -r '.url // empty' "$run/update-info.json" 2>/dev/null)
+    case "$url" in https://*) ;; *) echo 'no update info'; return 1 ;; esac
+    size=$("$jq" -r '.size // 0' "$run/update-info.json" 2>/dev/null)
+    rm -f "$dest" "$dest.new"
+    gh_fetch "$url" "$dest.new" 420 || { rm -f "$dest.new"; echo 'download failed'; return 1; }
+    if [ "${size:-0}" -gt 0 ]; then
+        got=$(wc -c < "$dest.new" | tr -d ' ')
+        [ "$got" = "$size" ] || { rm -f "$dest.new"; echo "size mismatch ($got != $size)"; return 1; }
+    fi
+    id="$(date +%s)$$"
+    mv -f "$dest.new" "$dest" && mv -f "$dest" "/tmp/upload/k3xray-update-$id.tar.gz" || return 1
+    echo "$id" > "$run/update-dl.id"
+    echo "downloaded $id"
+}
+
 update_status() {
     local running=0 pid version logtail
     pid=$(cat "$run/update.pid" 2>/dev/null)
     case "$pid" in ''|*[!0-9]*) ;; *) kill -0 "$pid" 2>/dev/null && running=1 ;; esac
     version=$(dbus get softcenter_module_k3xray_version 2>/dev/null)
     logtail=$(tail -c 600 "$run/update-install.log" 2>/dev/null | tr -d '\r' | tr '\n' ' ' | tail -c 200)
+    dl_running=0
+    dl_pid=$(cat "$run/update-dl.pid" 2>/dev/null)
+    case "$dl_pid" in ''|*[!0-9]*) dl_pid=0 ;; *) kill -0 "$dl_pid" 2>/dev/null && dl_running=1 ;; esac
+    dl_id=$(cat "$run/update-dl.id" 2>/dev/null)
+    dl_ready=0 dl_size=0
+    if [ -n "$dl_id" ] && [ -s "/tmp/upload/k3xray-update-$dl_id.tar.gz" ]; then
+        dl_ready=1
+        dl_size=$(wc -c < "/tmp/upload/k3xray-update-$dl_id.tar.gz" | tr -d ' ')
+        [ -n "$dl_size" ] || dl_size=0
+    fi
+    dl_error=""
+    [ -f "$run/update-dl.error" ] && dl_error=$(head -c 200 "$run/update-dl.error" 2>/dev/null)
+    info=$(cat "$run/update-info.json" 2>/dev/null)
+    case "$info" in '{'*'}') ;; *) info=null ;; esac
     "$jq" -cn --arg version "$version" --argjson running "$running" --arg log "$logtail" \
-        '{ok:true,$version,$running,$log}'
+        --argjson info "$info" --argjson dl_running "$dl_running" \
+        --arg dl_id "$dl_id" --argjson dl_size "$dl_size" --arg dl_error "$dl_error" \
+        '{ok:true,$version,$running,$log,$info,download:{running:$dl_running,id:$dl_id,size:$dl_size,error:$dl_error}}'
 }
 
 case "$action" in
@@ -826,6 +886,26 @@ case "$action" in
             echo '{"ok":true}'; exit 0
         fi
         error_state storage ;;
+    update-check)
+        if update_check; then
+            "$jq" -c '{ok:true,version:.version,url:.url,size:.size,current:.current}' "$run/update-info.json"
+            exit 0
+        fi
+        echo '{"ok":false,"error":"check_failed"}'
+        exit 1 ;;
+    update-download)
+        # 后台下载 release 资产（透明代理接管），完成后包落入 /tmp/upload 交给 update-apply。
+        rm -f "$run/update-dl.id" "$run/update-dl.error" "$run/update-dl.log"
+        ( update_download > "$run/update-dl.log" 2>&1
+          rc=$?
+          if [ "$rc" != 0 ]; then
+              echo "download failed rc=$rc" > "$run/update-dl.error"
+              rm -f "$run/update-dl.id"
+          fi
+          echo "exit=$rc" >> "$run/update-dl.log" ) &
+        echo $! > "$run/update-dl.pid"
+        echo '{"ok":true}'
+        exit 0 ;;
     update-apply)
         # 自更新：浏览器从 GitHub 下载好离线包并经 /_upload 传到这里。
         # 这里只做校验、解包和拉起安装器（detached），真正的安装由包内的
@@ -834,7 +914,7 @@ case "$action" in
         # install.sh 自带停插件→拷贝→dbus 写版本→重启的完整流程，进度看
         # update-install.log，完成与否由 update-status 以 dbus 版本为准。
         if update_apply "$1" "$2"; then exit 0; fi ;;
-    update-status) update_status ;;
+    update-status) update_status; exit 0 ;;
     draft-new) new_draft; exit $? ;;
     draft-put) if write_draft "$1" "$2" "$3"; then exit 0; fi ;;
     config-draft-new) new_draft config-draft; exit $? ;;
