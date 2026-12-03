@@ -12,7 +12,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PYTHONIOENCODING=utf-8
 
-PROXY="${PROXY:-socks5h://192.168.10.232:7890}"
+# PROXY 显式置空（PROXY=""）表示本机直连 GitHub；未设置时走默认代理
+PROXY="${PROXY-socks5h://192.168.50.1:7890}"
 OWNER="${OWNER:-angelineage}"
 REPO="${REPO:-k3xray}"
 DRY_RUN=0
@@ -36,17 +37,27 @@ echo "==> 发布目标 $OWNER/$REPO $TAG"
 [ -f "$TARBALL" ] || { echo "缺少安装包: $TARBALL" >&2; exit 1; }
 grep -q "$VER" CHANGELOG.txt || { echo "CHANGELOG 里没有 $VER" >&2; exit 1; }
 
-TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null \
-         | awk -F= '/^password=/{print substr($0,10)}')"
-[ -n "$TOKEN" ] || { echo "拿不到 GitHub token（git credential helper）" >&2; exit 1; }
+# token 来源优先级：GITHUB_TOKEN 环境变量 → git credential helper。
+# GCM 在部分控制台弹账号选择/确认时可能崩溃（「字符串绑定无效」），用环境变量绕过。
+TOKEN="${GITHUB_TOKEN:-}"
+if [ -z "$TOKEN" ]; then
+    TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null \
+             | awk -F= '/^password=/{print substr($0,10)}')"
+fi
+[ -n "$TOKEN" ] || { echo "拿不到 GitHub token（设置 GITHUB_TOKEN，或检查 git credential helper）" >&2; exit 1; }
 trap 'unset TOKEN' EXIT
 
 api() { curl -sS --ssl-no-revoke -m 40 -x "$PROXY" -H "Authorization: token $TOKEN" "$@"; }
 json_id() { python -c 'import sys,json; d=json.loads(sys.stdin.buffer.read().decode("utf-8","replace")); print(d.get("id",""))'; }
 
-BODY_JSON=$(python - "$VER" <<'PY'
+# 发行说明：从 CHANGELOG 取对应 M 段落。
+# JSON 必须经文件传给 curl——Windows Python 往管道写会把 \n 转成 \r\n，
+# 命令替换剥掉 \n 后残留尾部 \r，GitHub 的 JSON 解析器会报
+# 400 "Problems parsing JSON"（本地 json.loads 宽容、看不出来）。
+BODY_FILE="dist/.release-body.json"
+python - "$VER" "$BODY_FILE" <<'PY'
 import sys, json, re
-ver = sys.argv[1]
+ver, path = sys.argv[1], sys.argv[2]
 lines = open("CHANGELOG.txt", encoding="utf-8").read().splitlines()
 start = next((i for i, l in enumerate(lines) if ver in l and l.startswith("M")), None)
 if start is None:
@@ -59,10 +70,18 @@ body = ("## K3 Xray %s\n\nKoolshare 梅林（RT-AC3100 / K3，armv7l）Xray 插�
         "### 安装\n软件中心 → 离线安装 → 上传 `%s`。\n安装保留已有节点、订阅与规则快照。\n\n"
         "### 说明\n- 端口 10082~10087 为内部端口，客户端只需填 SOCKS 端口 7890\n"
         "- 与 K3 Clash 互斥：冲突插件运行时总开关置灰\n") % (ver, notes, "k3xray-offline-install-" + ver + ".tar.gz")
-print(json.dumps({"tag_name": "v" + ver, "name": "v" + ver, "body": body,
-                  "draft": False, "prerelease": False}, ensure_ascii=False))
+payload = {"tag_name": "v" + ver, "name": "v" + ver, "body": body,
+           "draft": False, "prerelease": False}
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    json.dump(payload, f, ensure_ascii=False)
 PY
-)
+# 发送前严格校验（尾部杂质也算失败）
+python - "$BODY_FILE" <<'PY'
+import json, sys
+raw = open(sys.argv[1], "rb").read().decode("utf-8").strip()
+json.loads(raw)
+PY
+echo "  发行说明 JSON 已生成并校验：$BODY_FILE"
 
 REL=$(api "https://api.github.com/repos/$OWNER/$REPO/releases/tags/$TAG")
 RID=$(printf '%s' "$REL" | json_id 2>/dev/null || true)
@@ -71,7 +90,7 @@ if [ -z "$RID" ]; then
         echo "  DRY-RUN: 将创建 Release $TAG"
         exit 0
     fi
-    REL=$(api -H 'Content-Type: application/json' -d "$BODY_JSON" \
+    REL=$(api -H 'Content-Type: application/json' --data-binary @"$BODY_FILE" \
           "https://api.github.com/repos/$OWNER/$REPO/releases")
     RID=$(printf '%s' "$REL" | json_id 2>/dev/null || true)
     [ -n "$RID" ] || { echo "创建 Release 失败: $(printf '%s' "$REL" | head -c 200)" >&2; exit 1; }

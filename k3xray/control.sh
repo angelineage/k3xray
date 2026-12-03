@@ -5,6 +5,7 @@ export PATH=/koolshare/bin:/koolshare/scripts:/sbin:/usr/sbin:/bin:/usr/bin
 root=/koolshare/k3xray
 data=$root/data
 run=/tmp/k3xray
+conflict_cache=$run/conflict.state
 jq=$root/jq
 core=$root/xray
 port=10082
@@ -123,7 +124,15 @@ node_id "$active" || active=
 
 # 路由器工作模式：梅林 sw_mode 1=无线路由器（网关），2=中继，3=接入点，4=媒体桥接。
 router_mode() {
-    case "$(nvram get sw_mode 2>/dev/null)" in
+    local sm=
+    [ -r "$run/router-mode" ] && read -r sm < "$run/router-mode"
+    case "$sm" in
+        1) echo gateway; return ;;
+        2|3|4) echo ap; return ;;
+    esac
+    sm=$(nvram get sw_mode 2>/dev/null)
+    printf '%s\n' "$sm" > "$run/router-mode" 2>/dev/null || :
+    case "$sm" in
         1) echo gateway ;;
         2|3|4) echo ap ;;
         *) echo unknown ;;
@@ -272,13 +281,10 @@ listeners_ready() {
 # 必须精确匹配 mihomo 内核二进制的 argv[0]：ps|grep 会撞上 k3clash 自己的
 # 巡检脚本、以及任何含路径字样的诊断命令行，造成「插件没开却提示冲突」。
 clash_running() {
-    local d argv1 argv2
-    for d in /proc/[0-9]*; do
-        argv1=$(tr '\000' '\n' < "$d/cmdline" 2>/dev/null | head -n 1)
-        [ "$argv1" = "/koolshare/k3clash/mihomo" ] || continue
-        # k3clash 每次加载 control.sh 都会短暂跑 mihomo -v 取版本串，
-        # 那不是代理内核：不能拿它判冲突，否则每分钟巡检会误杀本插件。
-        argv2=$(tr '\000' '\n' < "$d/cmdline" 2>/dev/null | sed -n '2p')
+    local p argv2
+    # pidof 只匹配进程名，不会像遍历 /proc 那样为每个进程 fork 一次 tr/head/sed。
+    for p in $(pidof mihomo 2>/dev/null); do
+        argv2=$(tr '\000' '\n' < "/proc/$p/cmdline" 2>/dev/null | sed -n 2p)
         case "$argv2" in
             -v|--version|version) continue ;;
         esac
@@ -287,18 +293,31 @@ clash_running() {
     return 1
 }
 
+read_conflict() {
+    local state=
+    [ -r "$conflict_cache" ] && read -r state < "$conflict_cache"
+    case "$state" in k3clash|fancyss) echo "$state";; *) echo none;; esac
+}
+
+refresh_conflict() {
+    local state=none
+    if clash_running; then
+        state=k3clash
+    elif [ "$(dbus get ss_basic_enable 2>/dev/null)" = 1 ]; then
+        state=fancyss
+    fi
+    printf '%s\n' "$state" > "$conflict_cache.new" && mv -f "$conflict_cache.new" "$conflict_cache"
+}
+
 other_proxy() {
-    clash_running && return 0
-    [ "$(dbus get ss_basic_enable 2>/dev/null)" = 1 ]
+    [ "$(read_conflict)" != none ]
 }
 
 # 当前冲突插件名，供界面置灰提示使用
 conflict_plugin() {
-    if clash_running; then
-        echo k3clash
-    elif [ "$(dbus get ss_basic_enable 2>/dev/null)" = 1 ]; then
-        echo fancyss
-    fi
+    local state
+    state=$(read_conflict)
+    [ "$state" = none ] || echo "$state"
 }
 
 launch_runtime() {
@@ -628,13 +647,12 @@ save_node() {
 }
 
 status_json() {
-    local up=false effective
+    local up=false effective conflict=false conflict_by=
     # 显示本次运行实际生效的模式；未运行时回落到按 sw_mode 推算的目标模式。
     effective=$(runtime_mode)
-    if running && listeners_ready; then
-        if [ "$effective" = gateway ]; then firewall_ready && up=true
-        else up=true; fi
-    fi
+    if running && listeners_ready; then up=true; fi
+    conflict_by=$(read_conflict)
+    [ "$conflict_by" = none ] || conflict=true
     "$jq" -cn --argjson running "$up" --arg active "$active" --arg mode "$mode" \
         --argjson enabled "$enabled" --argjson udp "$udp" --argjson proxy_local "$proxy_local" \
         --arg ports "$ports" --arg dns "$resolver" --arg china_dns "$china_dns" \
@@ -643,8 +661,8 @@ status_json() {
         --arg default_trust_dns "$default_trust_dns" --arg default_china_dns "$default_china_dns" \
         --arg error "$(read_error)" --arg version "$(cat "$root/version")" \
         --arg plugin_version "$(dbus get softcenter_module_k3xray_version 2>/dev/null)" \
-        --argjson conflict "$(if other_proxy; then echo true; else echo false; fi)" \
-        --arg conflict_by "$(conflict_plugin)" \
+        --argjson conflict "$conflict" \
+        --arg conflict_by "$conflict_by" \
         '{ok:true,running:$running,active:$active,enabled:($enabled == 1),udp:($udp == 1),proxy_local:($proxy_local == 1),
           $mode,$ports,kernel:"xwt",$dns,$china_dns,$error,$version,$plugin_version,$conflict,$conflict_by,kernels:{xwt:$version},
           $proxy_mode,$router_mode,$effective_mode,$lan_socks_port,
@@ -854,8 +872,35 @@ update_status() {
         '{ok:true,$version,$running,$log,$info,download:{running:$dl_running,id:$dl_id,size:$dl_size,error:$dl_error}}'
 }
 
+live_beat() {
+    local up secs
+    read -r up _ < /proc/uptime 2>/dev/null || return 1
+    secs=${up%%.*}
+    case "$secs" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$secs" > "$run/live.beat"
+}
+
+live_start() {
+    [ "$enabled" = 1 ] || { echo '{"ok":false,"error":"disabled"}'; return 0; }
+    live_beat || return 1
+    sh "$root/live-metrics.sh" >/dev/null 2>&1 &
+    echo '{"ok":true}'
+}
+
+live_stop() {
+    local lp
+    [ -r "$run/live.pid" ] && read -r lp _ < "$run/live.pid"
+    case "$lp" in ''|*[!0-9]*) ;; *) kill "$lp" 2>/dev/null ;; esac
+    rm -f "$run/live.pid" "$run/live.beat" "$run/live.json"
+    echo '{"ok":true}'
+}
+
 case "$action" in
     status) status_json; exit $? ;;
+    live-start) live_start; exit $? ;;
+    live-stop) live_stop; exit $? ;;
+    runtime-sample) live_beat && echo '{"ok":true}'; exit $? ;;
+    conflict-refresh) refresh_conflict && echo '{"ok":true}'; exit $? ;;
     core-replace)
         begin_activity
         if replace_core "$1" "$2"; then
@@ -971,6 +1016,10 @@ case "$action" in
         else error_state storage
         fi ;;
     select)
+        if [ "$enabled" = 1 ] && [ "$1" = "$active" ] && [ -r "$data/nodes/$1.json" ]; then
+            echo '{"ok":true}'
+            exit 0
+        fi
         begin_activity
         if apply_settings "$enabled" "$1" "$mode"; then
             if [ "$1" != "$active" ] && name=$("$jq" -er '.name' "$data/nodes/$1.json"); then
@@ -1033,6 +1082,7 @@ case "$action" in
         *) error_state request ;;
         esac ;;
     start)
+        refresh_conflict
         begin_activity
         if apply_settings 1 "$active" "$mode"; then
             echo '{"ok":true}'; exit 0

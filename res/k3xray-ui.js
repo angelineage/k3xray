@@ -694,9 +694,11 @@
     }
 
     async function refresh() {
-        status = await rpc("status");
+        void rpc("status").then(result => {
+            status = result;
+            renderService();
+        }).catch(() => {});
         await loadNodePage();
-        renderService();
     }
 
     function displayActivityLog(log) {
@@ -707,11 +709,10 @@
 
     function showActivity(info) {
         const output = element("activity-output");
-        const text = info.log ? displayActivityLog(info.log) : "暂无运行日志";
+        const text = info.log ? displayActivityLog(info.log).split("\n").reverse().join("\n") : "暂无运行日志";
         if (output.textContent !== text) {
-            const atBottom = output.scrollHeight - output.clientHeight - output.scrollTop < 8;
             output.textContent = text;
-            if (atBottom) output.scrollTop = output.scrollHeight;
+            output.scrollTop = 0;
         }
         element("clear-log").disabled = info.state === "running" || !info.log;
         if (info.state === "running") {

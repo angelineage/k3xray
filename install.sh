@@ -93,7 +93,7 @@ dbus set softcenter_module_k3xray_description="VLESS / Trojan - WS / XHTTP - TLS
 dbus set softcenter_module_k3xray_install=4
 # 离线安装即代表升到这个版本：版本号必须跟着包走，
 # 否则软件中心里仍然显示旧版本，用户会以为没升级成功。
-dbus set softcenter_module_k3xray_version=0.5.7
+dbus set softcenter_module_k3xray_version=0.5.8
 
 # ---------- 重启插件 ----------
 log "重启插件"
