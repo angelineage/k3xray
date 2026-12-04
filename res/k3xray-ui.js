@@ -373,27 +373,19 @@
         beginOperation("update");
         void (async () => {
             try {
-                appendOperationNote("路由器正在下载 v" + info.version + " 更新包（优先走代理）…");
-                await rpc("update-download");
-                let pkgId = "";
-                let pkgSize = 0;
-                const dlDeadline = Date.now() + 420000;
-                for (;;) {
-                    await new Promise(resolve => setTimeout(resolve, 2500));
-                    let state;
-                    try { state = await rpc("update-status"); } catch { continue; }
-                    const dl = state.download || {};
-                    if (dl.error) throw new Error("下载失败：" + dl.error);
-                    if (dl.ready && dl.id) {
-                        pkgId = dl.id;
-                        pkgSize = dl.size || 0;
-                        appendOperationNote("下载完成（" + (pkgSize / 1048576).toFixed(1) + " MB），校验并安装…");
-                        break;
-                    }
-                    if (!dl.running) throw new Error("下载中断，请重试或改用离线安装");
-                    if (Date.now() > dlDeadline) throw new Error("下载超时，请重试或改用离线安装");
+                // 路由器本机 curl 未编译代理支持，且本机出站不走透明代理，
+                // 因此改由浏览器下载 release 资产再经 /_upload 交给路由器。
+                appendOperationNote("浏览器正在下载 v" + info.version + " 更新包…");
+                const dlResponse = await fetch(info.url, {cache: "no-store"});
+                if (!dlResponse.ok) throw new Error("下载失败（HTTP " + dlResponse.status + "）");
+                const blob = await dlResponse.blob();
+                if (blob.size < 1024) throw new Error("下载内容异常，请重试");
+                if (info.size && Math.abs(blob.size - Number(info.size)) > 4096) {
+                    throw new Error("包大小不符（" + blob.size + " / " + info.size + "）");
                 }
-                await rpc("update-apply", pkgId, String(pkgSize));
+                appendOperationNote("下载完成（" + (blob.size / 1048576).toFixed(1) + " MB），上传到路由器…");
+                const pkgId = await uploadUpdate(blob);
+                await rpc("update-apply", pkgId, String(blob.size));
                 const deadline = Date.now() + 240000;
                 for (;;) {
                     await new Promise(resolve => setTimeout(resolve, 2500));
@@ -471,12 +463,9 @@
         element("core-version").textContent = "Xray " + status.version;
         element("core-version").disabled = !status.version || busy;
         element("enabled").checked = !!status.enabled;
-        // 互斥：冲突插件在跑时总开关置灰，悬停说明要先关谁
-        const conflictBlocked = !!status.conflict && !status.enabled;
-        element("enabled").disabled = !nodeTotal || conflictBlocked;
-        element("enabled").closest("label").title = conflictBlocked
-            ? (status.conflict_by === "k3clash" ? "K3 Clash" : "fancyss") + " 正在运行，请先关闭存在冲突的插件后再启动"
-            : "";
+        // 互斥只在开启阶段实时检测一次：总开关始终可按，冲突时后端返回错误
+        element("enabled").disabled = !nodeTotal;
+        element("enabled").closest("label").title = "";
         updateWorkModeButtons();
         if (!optionsDirty) {
             element("mode").value = status.mode || "global";

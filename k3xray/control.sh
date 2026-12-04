@@ -867,9 +867,9 @@ update_status() {
     info=$(cat "$run/update-info.json" 2>/dev/null)
     case "$info" in '{'*'}') ;; *) info=null ;; esac
     "$jq" -cn --arg version "$version" --argjson running "$running" --arg log "$logtail" \
-        --argjson info "$info" --argjson dl_running "$dl_running" \
+        --argjson info "$info" --argjson dl_ready "$dl_ready" --argjson dl_running "$dl_running" \
         --arg dl_id "$dl_id" --argjson dl_size "$dl_size" --arg dl_error "$dl_error" \
-        '{ok:true,$version,$running,$log,$info,download:{running:$dl_running,id:$dl_id,size:$dl_size,error:$dl_error}}'
+        '{ok:true,$version,$running,$log,$info,download:{ready:$dl_ready,running:$dl_running,id:$dl_id,size:$dl_size,error:$dl_error}}'
 }
 
 live_beat() {
@@ -1086,7 +1086,11 @@ case "$action" in
         begin_activity
         if apply_settings 1 "$active" "$mode"; then
             echo '{"ok":true}'; exit 0
-        fi ;;
+        fi
+        # 失败路径必须返回 JSON 并退出：error_state 已写入具体错误（含 conflict），
+        # 否则网页 API 层拿不到响应，报 -6/-8 而不是真实原因。
+        printf '{"ok":false,"error":"%s"}\n' "$(cat "$run/error" 2>/dev/null)"
+        exit 1 ;;
     stop)
         begin_activity
         if apply_settings 0 "$active" "$mode"; then
