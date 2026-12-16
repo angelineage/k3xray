@@ -58,7 +58,7 @@ M8 - 0.5.8（2026-12-03）
   * 巡检 K3XrayWatch 由每分钟降为每 3 分钟（hook.sh 注册语句同步，重启后保持）。
   * 前端 status 先渲染版本号/状态、不等节点列表；缓存戳 rev 同步更新。
 
-M9 - 0.5.9（2026-12-04）
+M9 - 0.5.9（2026-12-16）
   * 修复插件自更新：网页 API 白名单漏了 update-check / update-download，
     点版本号按钮的自动检查一直超时失败；现在进入页面即可正确提示新版本。
   * 修复 update-status 漏输出 download.ready 字段（jq 也漏 --argjson 参数），
@@ -66,3 +66,21 @@ M9 - 0.5.9（2026-12-04）
   * 更新包下载改由浏览器执行：路由器本机 curl 未编译代理支持、且本机出站
     不走透明代理，原「路由器端下载」在当前网络必然失败；现在浏览器 fetch
     release 资产后经 /_upload 上传，校验大小再安装，真机 0.5.6→0.5.8 验证通过。
+  * 修复切换节点后界面不刷新：refresh() 未等 status 返回就用旧 status.active 渲染节点表，
+    状态回包后又只刷新状态区；现改为并行取回 status 与节点列表后统一重绘节点表与状态区，
+    后台巡检发现操作完成时同步刷新节点页，点击「节点管理」标签也立即重载列表。
+  * 切换节点提速（实测 31 秒 → 18~19 秒）：remove_firewall 改用 iptables-restore 按表批量
+    删除钩子与私有链并逐条 -C 校验（失败回退旧循环）；apply_firewall 去掉多余的全量快照
+    与重复复验；停止 SmartDNS 与 Xray 改为同时发 TERM 并行等待，启动/等待改 100~250ms
+    细粒度轮询；仅切换节点时只单独用 config.jq + xray -test 校验新节点，跳过对 274KB 全量
+    配置的校验（启动失败仍按原流程回滚）。
+  * 巡检减负：稳态用 -C 逐条核对防火墙钩子/策略路由/ipset，完整 iptables-save 快照比对每
+    10 分钟一次（轻量检查异常时立即升级为完整比对）；单次巡检约 1.3 秒 → 0.5 秒。
+    hook.sh 与 control.sh 的巡检周期统一为每分钟。
+  * 更新检查节流：非强制请求 10 分钟内复用 update-info.json 缓存，打开页面/切换节点不再
+    反复请求 GitHub API（共享出口 IP 有每小时 60 次限额）；手动点击版本号仍强制刷新。
+  * 监听检查合并为一次 awk（listeners_open），替代多次 has_listener 进程创建。
+  * 新增 jffs/scripts/syslog-dedup.sh（services-start 开机调用，安装时立即执行）：内核内置
+    printk "out_fd is a pipe" 成批刷屏时让 syslogd 以 -D 折叠连续重复行，避免挤满 syslog。
+  * 清理：离线包 scripts/ 不再携带软件中心公共脚本（仅保留 k3xray_api.sh 与
+    uninstall_k3xray.sh），避免覆盖固件自带文件。

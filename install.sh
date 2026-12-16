@@ -47,6 +47,9 @@ for item in "$BASE"/k3xray/* "$BASE"/k3xray/.[!.]*; do
 done
 
 # ---------- 脚本 / 页面 / 资源 ----------
+# scripts/ 只放插件自己的脚本（k3xray_api.sh / uninstall_k3xray.sh）。
+# base.sh / center_config.sh / 软件中心自带的安装器与状态脚本属于
+# 软件中心公共文件，由固件自带且会随软件中心升级，插件包不再携带、也不覆盖。
 for item in "$BASE"/scripts/*; do
     [ -f "$item" ] || continue
     cp -f "$item" /koolshare/scripts/
@@ -94,6 +97,9 @@ dbus set softcenter_module_k3xray_install=4
 # 离线安装即代表升到这个版本：版本号必须跟着包走，
 # 否则软件中心里仍然显示旧版本，用户会以为没升级成功。
 dbus set softcenter_module_k3xray_version=0.5.9
+
+# syslogd 加 -D 折叠内核重复 printk（下次开机由 services-start 再执行一次）
+[ -x /jffs/scripts/syslog-dedup.sh ] && /jffs/scripts/syslog-dedup.sh >/dev/null 2>&1 || true
 
 # ---------- 重启插件 ----------
 log "重启插件"

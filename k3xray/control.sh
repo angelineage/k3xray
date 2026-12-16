@@ -192,19 +192,26 @@ running() {
 }
 
 stop_runtime() {
+    local left=30
     if [ -f "$run/firewall" ]; then activity_note '撤除代理转发与 DNS 接管规则'; fi
     remove_firewall || return 1
-    if dns_running; then activity_note '停止 SmartDNS'; fi
-    stop_dns
+    # SmartDNS 与 Xray 互不依赖：同时发 TERM 再一起等退出，不再串行各等 3 秒。
+    if dns_running; then
+        activity_note '停止 SmartDNS'
+        kill "$dns_pid" 2>/dev/null
+    fi
     if running; then
         activity_note '停止当前 Xray 核心'
         kill "$pid" 2>/dev/null
-        for pause in 1 2 3; do
-            running || break
-            sleep 1
-        done
-        if running; then kill -KILL "$pid" 2>/dev/null; fi
     fi
+    while [ "$left" -gt 0 ]; do
+        if ! running && ! dns_running; then break; fi
+        usleep 100000 2>/dev/null || sleep 1
+        left=$((left - 1))
+    done
+    if running; then kill -KILL "$pid" 2>/dev/null; fi
+    if dns_running; then kill -KILL "$dns_pid" 2>/dev/null; fi
+    stop_dns
     rm -f "$run/pid" "$run/config.json" "$run/live-pending" "$run/effective-mode"
 }
 
@@ -263,14 +270,38 @@ has_listener() {
         END {exit !found}' "/proc/net/$1" "/proc/net/${1}6" 2>/dev/null
 }
 
+# 一次 awk 检查多个监听（规格形如 "tcp:1F5A udp:1F5A"），比逐个 has_listener
+# 少 4-5 次进程创建；status 与每分钟巡检都会走这里。
+listeners_open() {
+    local files=/proc/net/tcp
+    [ -r /proc/net/tcp6 ] && files="$files /proc/net/tcp6"
+    [ -r /proc/net/udp ] && files="$files /proc/net/udp"
+    [ -r /proc/net/udp6 ] && files="$files /proc/net/udp6"
+    awk -v specs="$1" '
+        BEGIN { n = split(specs, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+        {
+            split($2, addr, ":")
+            key = (FILENAME ~ /tcp/ ? "tcp:" : "udp:") addr[2]
+            if (!(key in want)) next
+            if (FILENAME ~ /tcp/ && $4 != "0A") next
+            found[key] = 1
+        }
+        END { for (k in want) if (!(k in found)) exit 1 }
+    ' $files 2>/dev/null
+}
+
 core_listeners_ready() {
-    local force=${2:-0}
+    local force=${2:-0} specs
     if [ -z "$2" ] && [ -f "$run/$custom_black_set.owned" ]; then force=1; fi
-    has_listener tcp && { [ "${1:-$udp}" = 0 ] || has_listener udp; } &&
-        { [ "$force" = 0 ] || { has_listener tcp "$forced_port" &&
-            { [ "${1:-$udp}" = 0 ] || has_listener udp "$forced_port"; }; }; } &&
-        has_listener tcp "$socks_port" &&
-        { [ "$(runtime_mode)" != socks ] || has_listener tcp "$lan_socks_port"; }
+    specs="tcp:$(printf '%04X' "$port")"
+    [ "${1:-$udp}" = 0 ] || specs="$specs udp:$(printf '%04X' "$port")"
+    if [ "$force" = 1 ]; then
+        specs="$specs tcp:$(printf '%04X' "$forced_port")"
+        [ "${1:-$udp}" = 0 ] || specs="$specs udp:$(printf '%04X' "$forced_port")"
+    fi
+    specs="$specs tcp:$(printf '%04X' "$socks_port")"
+    if [ "$(runtime_mode)" = socks ]; then specs="$specs tcp:$(printf '%04X' "$lan_socks_port")"; fi
+    listeners_open "$specs"
 }
 
 listeners_ready() {
@@ -321,7 +352,7 @@ conflict_plugin() {
 }
 
 launch_runtime() {
-    local attempt=0 limit=16 started_pid proxy_udp=${1:-$udp} proxy_ports=${2:-$ports} proxy_mode=${3:-$mode}
+    local attempt=0 limit=64 started_pid proxy_udp=${1:-$udp} proxy_ports=${2:-$ports} proxy_mode=${3:-$mode}
     local force=0 local_proxy=${4:-$proxy_local}
     if [ -s "$run/black_ips" ]; then force=1; fi
     if has_listener tcp || { [ "$proxy_udp" = 1 ] && has_listener udp; } ||
@@ -372,7 +403,7 @@ launch_runtime() {
             break
         fi
         attempt=$((attempt + 1))
-        sleep 1
+        usleep 250000 2>/dev/null || sleep 1
     done
     if running && ! dns_running; then error_state dns_start; fi
     stop_runtime
@@ -390,9 +421,26 @@ switch_runtime() {
     [ -x "$core" ] || { error_state core; return 1; }
     activity_note "准备 Xray $(cat "$root/version") 与分流规则"
     if running; then
-        activity_note '校验新配置，原代理继续运行'
-        check_config "$@" || { error_state config; return 1; }
-        activity_note '配置校验通过，开始重新加载'
+        if [ "${quick_switch:-0}" = 1 ]; then
+            # 仅切换节点：先用 config.jq + xray -test 单独校验新节点（不到 1 秒），
+            # 整份 274KB 配置里除出站外都没变，跳过全量校验省约 6 秒；真起不来仍会回滚。
+            activity_note '校验新节点，原代理继续运行'
+            if ! "$jq" -ce --argjson port "$port" --arg network tcp -f "$root/config.jq" "$1" \
+                > "$run/node-check.json" 2>"$run/check.log" ||
+                ! "$core" run -test -config "$run/node-check.json" >"$run/check.log" 2>&1; then
+                rm -f "$run/node-check.json"
+                error_state config
+                return 1
+            fi
+            rm -f "$run/node-check.json"
+            activity_note '生成新配置，原代理继续运行'
+            generate "$@" 2>"$run/check.log" || { error_state config; return 1; }
+            activity_note '新配置已就绪，开始重新加载'
+        else
+            activity_note '校验新配置，原代理继续运行'
+            check_config "$@" || { error_state config; return 1; }
+            activity_note '配置校验通过，开始重新加载'
+        fi
     else
         generate "$@" 2>"$run/check.log" || { error_state config; return 1; }
     fi
@@ -519,13 +567,46 @@ apply_settings() {
     fi
 }
 
+# 巡检每分钟一次，而 iptables-save 在这台机器上约 1 秒，占掉巡检九成开销。
+# 稳态用 -C 逐条核对钩子与路由/ipset（毫秒级），完整快照比对每 10 分钟做一次，
+# 轻量检查发现异常时立即升级为完整比对。
+firewall_fast_ok() {
+    local lan
+    [ -s "$run/fw.expected" ] || return 1
+    routing_ready || return 1
+    dns_sets_ready || return 1
+    read -r lan < "$run/firewall" 2>/dev/null || return 1
+    iptables -t mangle -C PREROUTING -i "$lan" -j "$chain" >/dev/null 2>&1 || return 1
+    iptables -t nat -C PREROUTING -j "$dns_chain" >/dev/null 2>&1 || return 1
+    iptables -t nat -C PREROUTING -m mark --mark "$mark" -j ACCEPT >/dev/null 2>&1 || return 1
+    iptables -C INPUT -j "$input" >/dev/null 2>&1 || return 1
+    if grep -q -- "-A OUTPUT -j $output\$" "$run/fw.expected"; then
+        iptables -t mangle -C OUTPUT -j "$output" >/dev/null 2>&1 || return 1
+        iptables -t mangle -C PREROUTING -i lo -m mark --mark "$mark" -j "$chain" >/dev/null 2>&1 || return 1
+        iptables -C "$input" -i lo -m mark --mark "$mark" -j ACCEPT >/dev/null 2>&1 || return 1
+    fi
+    return 0
+}
+
+firewall_verified() {
+    local now last
+    firewall_fast_ok || return 1
+    read -r now _ < /proc/uptime || return 1
+    now=${now%%.*}
+    last=$(cat "$run/fw-verify.ts" 2>/dev/null)
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    [ $((now - last)) -lt 600 ] && return 0
+    firewall_ready || return 1
+    printf '%s\n' "$now" > "$run/fw-verify.ts" 2>/dev/null || :
+}
+
 health_issue() {
     if ! running; then echo core
     elif ! core_listeners_ready; then echo listener
     elif [ -f "$run/live-pending" ]; then echo pending
     elif ! dns_ready; then echo dns
     elif ! dns_upstream_current; then echo upstream
-    elif [ "$(runtime_mode)" = gateway ] && ! firewall_ready; then echo firewall
+    elif [ "$(runtime_mode)" = gateway ] && ! firewall_verified; then echo firewall
     fi
 }
 
@@ -814,7 +895,15 @@ gh_fetch() {
 }
 
 update_check() {
-    local tmp=$run/gh-release.json tag url size
+    local force=${1:-0} tmp=$run/gh-release.json tag url size checked_at now
+    # 页面每次打开、每次启用/切换节点都会来问一次；非强制请求 10 分钟内复用上次结果，
+    # 避免反复请求 GitHub API（共享出口 IP 有每小时 60 次的限额）。
+    now=$(date +%s)
+    checked_at=$("$jq" -r '.checked_at // 0' "$run/update-info.json" 2>/dev/null)
+    case "$checked_at" in ''|*[!0-9]*) checked_at=0 ;; esac
+    if [ "$force" != 1 ] && [ "$checked_at" -gt 0 ] && [ $((now - checked_at)) -lt 600 ]; then
+        return 0
+    fi
     gh_fetch 'https://api.github.com/repos/angelineage/k3xray/releases/latest' "$tmp" 20 || return 1
     tag=$("$jq" -r '.tag_name // empty | sub("^v";"")' "$tmp" 2>/dev/null)
     [ -n "$tag" ] || { rm -f "$tmp"; return 1; }
@@ -932,7 +1021,7 @@ case "$action" in
         fi
         error_state storage ;;
     update-check)
-        if update_check; then
+        if update_check "$1"; then
             "$jq" -c '{ok:true,version:.version,url:.url,size:.size,current:.current}' "$run/update-info.json"
             exit 0
         fi
@@ -1021,6 +1110,7 @@ case "$action" in
             exit 0
         fi
         begin_activity
+        quick_switch=1
         if apply_settings "$enabled" "$1" "$mode"; then
             if [ "$1" != "$active" ] && name=$("$jq" -er '.name' "$data/nodes/$1.json"); then
                 activity_note "当前节点已切换为 $name"

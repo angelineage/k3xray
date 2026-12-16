@@ -1,2 +1,4 @@
 #!/bin/sh
 /koolshare/bin/ks-services-start.sh
+# k3: 折叠内核重复 printk（out_fd is a pipe）刷屏
+[ -x /jffs/scripts/syslog-dedup.sh ] && /jffs/scripts/syslog-dedup.sh

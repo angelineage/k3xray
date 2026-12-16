@@ -16,31 +16,87 @@ load_custom_set() {
     awk -v set="$1" '{print "add " set " " $0}' "$2" | ipset -exist restore
 }
 
+# 批量删除钩子与私有链：每张表只调用一次 iptables-restore --noflush（-D/-F/-X），
+# 比旧实现约 20 次 iptables 进程创建快 1 秒以上。只把确实存在的规则写进脚本，
+# 任一张表失败就由调用方回退到逐条删除。
+remove_firewall_batch() {
+    local lan tab script rc=0
+    read -r lan < "$run/firewall" || :
+    for tab in mangle nat filter; do
+        script=$run/fw.del.$tab
+        {
+            echo "*$tab"
+            case "$tab" in
+                mangle)
+                    iptables -t mangle -C OUTPUT -j "$output" 2>/dev/null && echo "-D OUTPUT -j $output"
+                    if [ -n "$lan" ]; then
+                        iptables -t mangle -C PREROUTING -i "$lan" -j "$chain" 2>/dev/null &&
+                            echo "-D PREROUTING -i $lan -j $chain"
+                    fi
+                    iptables -t mangle -C PREROUTING -i lo -m mark --mark "$mark" -j "$chain" 2>/dev/null &&
+                        echo "-D PREROUTING -i lo -m mark --mark $mark -j $chain"
+                    iptables -t mangle -C PREROUTING -j "$chain" 2>/dev/null && echo "-D PREROUTING -j $chain"
+                    iptables -t mangle -S "$chain" >/dev/null 2>&1 && echo "-F $chain" && echo "-X $chain"
+                    iptables -t mangle -S "$output" >/dev/null 2>&1 && echo "-F $output" && echo "-X $output"
+                    ;;
+                nat)
+                    iptables -t nat -C PREROUTING -m mark --mark "$mark" -j ACCEPT 2>/dev/null &&
+                        echo "-D PREROUTING -m mark --mark $mark -j ACCEPT"
+                    iptables -t nat -C PREROUTING -j "$dns_chain" 2>/dev/null && echo "-D PREROUTING -j $dns_chain"
+                    iptables -t nat -S "$dns_chain" >/dev/null 2>&1 && echo "-F $dns_chain" && echo "-X $dns_chain"
+                    ;;
+                filter)
+                    iptables -C INPUT -j "$input" 2>/dev/null && echo "-D INPUT -j $input"
+                    iptables -S "$input" >/dev/null 2>&1 && echo "-F $input" && echo "-X $input"
+                    ;;
+            esac
+            echo COMMIT
+        } > "$script" || return 1
+        iptables-restore --noflush < "$script" || rc=1
+        rm -f "$script"
+    done
+    return $rc
+}
+
 remove_firewall() {
     [ -f "$run/firewall" ] || return 0
     local nat_rules mangle_rules lan
     read -r lan < "$run/firewall" || :
-    while iptables -t mangle -D OUTPUT -j "$output" 2>/dev/null; do :; done
-    while iptables -t mangle -D PREROUTING -i lo -m mark --mark "$mark" -j "$chain" 2>/dev/null; do :; done
-    if [ -n "$lan" ]; then
-        while iptables -t mangle -D PREROUTING -i "$lan" -j "$chain" 2>/dev/null; do :; done
+    if ! remove_firewall_batch; then
+        while iptables -t mangle -D OUTPUT -j "$output" 2>/dev/null; do :; done
+        while iptables -t mangle -D PREROUTING -i lo -m mark --mark "$mark" -j "$chain" 2>/dev/null; do :; done
+        if [ -n "$lan" ]; then
+            while iptables -t mangle -D PREROUTING -i "$lan" -j "$chain" 2>/dev/null; do :; done
+        fi
+        while iptables -t mangle -D PREROUTING -j "$chain" 2>/dev/null; do :; done
+        while iptables -t nat -D PREROUTING -m mark --mark "$mark" -j ACCEPT 2>/dev/null; do :; done
+        while iptables -t nat -D PREROUTING -j "$dns_chain" 2>/dev/null; do :; done
+        iptables -t nat -F "$dns_chain" 2>/dev/null
+        iptables -t nat -X "$dns_chain" 2>/dev/null
+        iptables -t mangle -F "$chain" 2>/dev/null
+        iptables -t mangle -X "$chain" 2>/dev/null
+        iptables -t mangle -F "$output" 2>/dev/null
+        iptables -t mangle -X "$output" 2>/dev/null
+        while iptables -D INPUT -j "$input" 2>/dev/null; do :; done
+        iptables -F "$input" 2>/dev/null
+        iptables -X "$input" 2>/dev/null
     fi
-    while iptables -t mangle -D PREROUTING -j "$chain" 2>/dev/null; do :; done
-    while iptables -t nat -D PREROUTING -m mark --mark "$mark" -j ACCEPT 2>/dev/null; do :; done
-    while iptables -t nat -D PREROUTING -j "$dns_chain" 2>/dev/null; do :; done
-    iptables -t nat -F "$dns_chain" 2>/dev/null
-    iptables -t nat -X "$dns_chain" 2>/dev/null
-    iptables -t mangle -F "$chain" 2>/dev/null
-    iptables -t mangle -X "$chain" 2>/dev/null
-    iptables -t mangle -F "$output" 2>/dev/null
-    iptables -t mangle -X "$output" 2>/dev/null
-    while iptables -D INPUT -j "$input" 2>/dev/null; do :; done
-    iptables -F "$input" 2>/dev/null
-    iptables -X "$input" 2>/dev/null
     ip rule del pref "$priority" fwmark "$mark" table "$table" 2>/dev/null
     ip route del local default dev lo table "$table" 2>/dev/null
-    nat_rules=$(iptables -t nat -S PREROUTING) && mangle_rules=$(iptables -t mangle -S) || return 1
-    case "$nat_rules $mangle_rules" in *"-j $dns_chain"*|*"-j $chain"*|*"-j $output"*) return 1;; esac
+    # 逐条核对残留（都是毫秒级 -C/-S），替代原来两次整表 -S 文本匹配。
+    iptables -t mangle -S "$chain" >/dev/null 2>&1 && return 1
+    iptables -t mangle -S "$output" >/dev/null 2>&1 && return 1
+    iptables -t nat -S "$dns_chain" >/dev/null 2>&1 && return 1
+    iptables -S "$input" >/dev/null 2>&1 && return 1
+    iptables -t mangle -C OUTPUT -j "$output" >/dev/null 2>&1 && return 1
+    iptables -t mangle -C PREROUTING -i lo -m mark --mark "$mark" -j "$chain" >/dev/null 2>&1 && return 1
+    if [ -n "$lan" ]; then
+        iptables -t mangle -C PREROUTING -i "$lan" -j "$chain" >/dev/null 2>&1 && return 1
+    fi
+    iptables -t mangle -C PREROUTING -j "$chain" >/dev/null 2>&1 && return 1
+    iptables -t nat -C PREROUTING -m mark --mark "$mark" -j ACCEPT >/dev/null 2>&1 && return 1
+    iptables -t nat -C PREROUTING -j "$dns_chain" >/dev/null 2>&1 && return 1
+    iptables -C INPUT -j "$input" >/dev/null 2>&1 && return 1
     local owned
     for owned in "$custom_black_set" "$custom_white_set"; do
         [ ! -f "$run/$owned.owned" ] || { ipset destroy "$owned" && rm -f "$run/$owned.owned"; } || return 1
@@ -201,7 +257,7 @@ ensure_routes() {
 }
 
 apply_firewall() {
-    local lan tab cmdset protocol
+    local lan tab cmdset protocol restored=0
     lan=$(nvram get lan_ifname)
     case "$lan" in ''|*[!a-zA-Z0-9_.-]*) return 1;; esac
     [ -d "/sys/class/net/$lan" ] && [ -s "$run/firewall" ] || return 1
@@ -249,9 +305,16 @@ apply_firewall() {
             "$run/fw.table" "$run/fw.want.$tab" > "$cmdset" || return 1
         iptables-restore --noflush < "$cmdset" || return 1
         cp "$run/fw.want.$tab" "$run/fw.applied.$tab" || return 1
+        restored=1
     done
-    firewall_snapshot > "$run/fw.verified" && mv -f "$run/fw.verified" "$run/fw.expected" &&
-        printf '%s\n' "$lan" > "$run/firewall" && firewall_ready
+    # 只有真的动过表才需要再快照一次（~1 秒）；三张表都跳过时，上面的逐表比对
+    # 已经证明现状与 fw.expected 一致。末尾不再重跑 firewall_ready（那会再快照
+    # 一次），独立复验由 launch_runtime 的 firewall_ready 完成。
+    if [ "$restored" = 1 ]; then
+        firewall_snapshot > "$run/fw.verified" && mv -f "$run/fw.verified" "$run/fw.expected" || return 1
+    fi
+    printf '%s\n' "$lan" > "$run/firewall" || return 1
+    routing_ready && dns_sets_ready
 }
 
 add_firewall() {

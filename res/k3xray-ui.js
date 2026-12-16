@@ -318,12 +318,12 @@
         return 0;
     }
 
-    async function checkUpdate() {
+    async function checkUpdate(force = false) {
         if (busy || updateChecking) return;
         updateChecking = true;
         const button = element("plugin-version");
         try {
-            const result = await rpc("update-check");
+            const result = await rpc("update-check", force ? "1" : "0");
             updateInfo = undefined;
             if (result.ok && compareVersion(result.version, status.plugin_version) > 0) {
                 updateInfo = {version: result.version, url: result.url, size: result.size};
@@ -364,7 +364,7 @@
 
     element("plugin-version").addEventListener("click", () => {
         if (busy) return;
-        if (!updateInfo) { void checkUpdate(); return; }
+        if (!updateInfo) { void checkUpdate(true); return; }
         trigger(runSelfUpdate, false, () => {});
     });
 
@@ -683,11 +683,16 @@
     }
 
     async function refresh() {
-        void rpc("status").then(result => {
+        // status 与节点列表并行拉取，但必须等两者都回来后再重绘节点表：
+        // 切换节点后若用旧 status.active 渲染，选用/启用按钮会停留在旧节点上。
+        const pending = rpc("status").then(result => {
             status = result;
             renderService();
         }).catch(() => {});
         await loadNodePage();
+        await pending;
+        renderNodePage();
+        renderService();
     }
 
     function displayActivityLog(log) {
@@ -851,7 +856,11 @@
             showActivity(info);
             if (changed && info.state !== "running") {
                 const snapshot = await rpc("status");
-                if (!busy) { status = snapshot; renderService(); }
+                if (!busy) {
+                    status = snapshot;
+                    if (!element("nodes-panel").hidden) await loadNodePage();
+                    renderService();
+                }
             }
         } catch {
             // A later poll can reconnect after the router changes its rules.
@@ -1523,6 +1532,7 @@
                 element(item.getAttribute("aria-controls")).hidden = !selected;
             }
             if (wasVisible !== !element("run-panel").hidden) { refreshLatency(); void showStability(); }
+            if (tab.id === "nodes-tab") trigger(() => loadNodePage());
             if (tab.id === "log-tab") monitorActivity();
         });
         tab.addEventListener("keydown", event => {

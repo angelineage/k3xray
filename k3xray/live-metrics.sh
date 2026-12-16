@@ -8,7 +8,7 @@
 #     becomes visible (live-start) and stops it when that tab is left or the
 #     page is hidden (live-stop). The heartbeat rides on the UI's existing
 #     progress poll (the API refreshes the beat on every progress call), so
-#     it costs no extra round-trip. The beat file also gives us a safety net:/n#     if the beats stop for 25 s -- browser closed,
+#     it costs no extra round-trip. The beat file also gives us a safety net: if the beats stop for 25 s -- browser closed,
 #     laptop asleep, session dropped -- the loop exits by itself, so a stale
 #     sampling loop can never keep burning CPU behind a closed page.
 #  2. The sample interval is 3 s instead of 1 s, and the node TCP probe (37

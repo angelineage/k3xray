@@ -158,9 +158,11 @@ stop_dns_process() {
     if dns_running; then
         kill "$dns_pid" 2>/dev/null || :
         # Allow the foreground resolver to release its listening sockets before a reload.
-        for attempt in 1 2 3; do
+        attempt=0
+        while [ "$attempt" -lt 30 ]; do
             dns_running || break
-            sleep 1
+            usleep 100000 2>/dev/null || sleep 1
+            attempt=$((attempt + 1))
         done
         if dns_running; then kill -KILL "$dns_pid" 2>/dev/null || :; fi
     fi
@@ -168,15 +170,16 @@ stop_dns_process() {
 }
 
 dns_ready() {
-    dns_running && has_listener tcp "$dns_port" && has_listener udp "$dns_port"
+    dns_running && listeners_open "tcp:$(printf '%04X' "$dns_port") udp:$(printf '%04X' "$dns_port")"
 }
 
 wait_dns() {
-    local attempt
-    for attempt in 1 2 3 4 5 6; do
+    local attempt=0
+    while [ "$attempt" -lt 30 ]; do
         dns_ready && return 0
         dns_running || return 1
-        sleep 1
+        usleep 200000 2>/dev/null || sleep 1
+        attempt=$((attempt + 1))
     done
     dns_ready
 }

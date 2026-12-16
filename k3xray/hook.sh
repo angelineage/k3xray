@@ -10,7 +10,7 @@ case "${0##*/}" in
     N98k3xray.sh|V98k3xray.sh) "$root/control.sh" conflict-refresh >/dev/null 2>&1 || : ;;
 esac
 case "${0##*/}" in
-    V98k3xray.sh) /usr/sbin/cru a K3XrayWatch '*/3 * * * * /koolshare/k3xray/hook.sh' >/dev/null 2>&1 ;;
+    V98k3xray.sh) /usr/sbin/cru a K3XrayWatch '* * * * * /koolshare/k3xray/hook.sh' >/dev/null 2>&1 ;;
 esac
 # 自更新进行中时别插手：install.sh 正在替换插件文件并自行重启代理。
 [ -f /tmp/k3xray/update.lock ] && exit 0

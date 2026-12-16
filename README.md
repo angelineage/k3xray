@@ -3,7 +3,7 @@
 给 ASUS RT-AC86U / K3（armv7l，Koolshare Merlin 384/386）做的 Xray 代理插件，
 以梅林软件中心插件的形式安装，面板地址 `Module_k3xray.asp`。
 
-当前版本 **0.5.5R2**。
+当前版本 **0.5.9**。
 
 ## 两种工作模式
 
@@ -29,7 +29,7 @@ dist/              打包好的离线安装包与说明
 
 ## 安装
 
-软件中心 → 离线安装 → 上传 `dist/k3xray-offline-install-0.5.7.tar.gz`。
+软件中心 → 离线安装 → 上传 `dist/k3xray-offline-install-0.5.9.tar.gz`。
 
 安装脚本会保留 `/koolshare/k3xray/data`（节点、订阅、设置），只覆盖程序文件，
 结束后自动重启插件。
