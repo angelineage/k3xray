@@ -104,7 +104,7 @@ case "$action" in
         # exactly when the 运行状态 tab is open (live-start/live-stop).
         read -r bt _ < /proc/uptime
         printf '%s\n' "${bt%.*}" > "$run/live.beat" 2>/dev/null ;;
-    core-drop|core-export|core-export-clear|update-check|update-download|update-apply|update-status|queue|status|activity-clear|list|list-page|get|save|sub-import|batch-import|batch-preview|draft-new|draft-put|draft-drop|custom-get|delete|select|mode|work-mode|proxy-mode|udp|options|start-async|stop|rules-start|rules-status) ;;
+    core-drop|core-export|core-export-clear|update-check|update-download|update-apply|update-status|queue|status|xl-dns-get|xl-dns-save|activity-clear|list|list-page|get|save|sub-import|batch-import|batch-preview|draft-new|draft-put|draft-drop|custom-get|delete|select|mode|work-mode|proxy-mode|udp|options|start-async|stop|rules-start|rules-status) ;;
     *) exit 1 ;;
 esac
 if [ -n "$live" ]; then

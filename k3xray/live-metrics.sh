@@ -61,6 +61,9 @@ read -r mst < "/proc/$$/stat" 2>/dev/null
 mrest=${mst##*) }
 set -- $mrest
 printf '%s %s\n' "$$" "${20}" > "$self"
+if [ -x /koolshare/k3xray/k3-helper ]; then
+    exec /koolshare/k3xray/k3-helper live "$run"
+fi
 
 # The request is fixed, so keep it in a file and let nc read it with a plain
 # redirection: a `printf | nc` pipeline would cost an extra process per tick.
@@ -133,7 +136,7 @@ while :; do
     read -r pid birth < "$pidf" 2>/dev/null
 
     # The panel reports the *whole plugin*, not one process: the Xray core, the
-    # SmartDNS resolver it depends on, and this sampling daemon (the daemon is
+    # xl_dns resolver it depends on, and this sampling daemon (the daemon is
     # real plugin overhead, so hiding it would flatter the numbers). Only /proc
     # is touched -- five files per tick, no flash. The short-lived helpers
     # (probes, backups) are sampled too rarely to matter.

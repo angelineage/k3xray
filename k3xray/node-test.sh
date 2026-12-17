@@ -36,6 +36,29 @@ start_test() {
 }
 
 test_status() {
+    if [ "$1" = latest ]; then
+        if [ -s "$root/data/node-test-latest.json" ]; then
+            local id hash scope=
+            local old_ifs=$IFS
+            IFS=,
+            for id in ${2-}; do
+                valid_id "$id" || continue
+                hash=$(sha256sum "$root/data/nodes/$id.json" 2>/dev/null) || continue
+                scope="$scope$id ${hash%% *}
+"
+            done
+            IFS=$old_ifs
+            "$jq" -ce --arg scope "$scope" '
+                ($scope | split("\n") | map(split(" ") | select(length==2) | {key:.[0],value:.[1]}) | from_entries) as $current |
+                .fingerprints as $saved |
+                .values |= with_entries(select(.key as $k | $current[$k]!=null and $current[$k]==$saved[$k])) |
+                del(.fingerprints)
+            ' "$root/data/node-test-latest.json" || fail storage
+        else
+            echo '{"ok":true,"state":"empty","values":{}}'
+        fi
+        return
+    fi
     valid_id "$1" || fail node_test_expired
     stage=$run/node-test-$1
     [ -d "$stage" ] || fail node_test_expired
@@ -99,8 +122,26 @@ test_node() {
     ' >> "$stage/results"
 }
 
+save_latest() (
+    set -e
+    local id hash target=$root/data/node-test-latest.json
+    while read -r id; do
+        hash=$(sha256sum "$stage/nodes/$id.json") || exit 1
+        printf '%s %s\n' "$id" "${hash%% *}"
+    done < "$stage/ids" > "$stage/fingerprints" || exit 1
+    "$jq" -Rnc --rawfile fp "$stage/fingerprints" --argjson at "$(date +%s)" '
+        def entries: map(split(" ") | select(length==2) | {key:.[0],value:.[1]}) | from_entries;
+        ([inputs] | entries | map_values(fromjson)) as $values |
+        ($fp | split("\n") | entries) as $fingerprints |
+        if ($values|length)==0 or ($values|keys)!=($fingerprints|keys) then error("incomplete results")
+        else {ok:true,state:"done",$at,$values,$fingerprints} end
+    ' < "$stage/results" > "$target.new" && mv -f "$target.new" "$target"
+)
+
 finish_test() {
     local code=$1
+    if [ "$code" = 0 ] && ! save_latest; then code=1; test_error=storage; fi
+    rm -f "$stage/fingerprints"
     if [ -n "$test_pid" ]; then
         kill "$test_pid" 2>/dev/null || :
         wait "$test_pid" 2>/dev/null || :
@@ -147,19 +188,21 @@ run_test() {
         sleep 1
     done
     [ "$ready" = 1 ] || exit 1
-    count=0
-    while read -r id test_port; do
-        test_node "$id" "$test_port" &
-        count=$((count+1))
-        if [ "$count" -eq 3 ]; then
-            # The test core is also a child, so wait only for probe children.
-            for probe in $probes $!; do wait "$probe"; done
+    # Three lanes keep their own pace; a slow probe no longer blocks all lanes.
+    local lane probes= probe
+    for lane in 0 1 2; do
+        (
             count=0
-            probes=
-        else probes="$probes $!"; fi
-    done < "$stage/tasks"
-    for probe in $probes; do wait "$probe"; done
-    exit 0
+            while read -r id test_port; do
+                if [ "$((count % 3))" -eq "$lane" ]; then test_node "$id" "$test_port" || exit 1; fi
+                count=$((count+1))
+            done < "$stage/tasks"
+        ) &
+        probes="$probes $!"
+    done
+    local failed=0
+    for probe in $probes; do wait "$probe" || failed=1; done
+    exit "$failed"
 }
 
 mkdir -p "$run" || fail storage

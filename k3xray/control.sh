@@ -20,6 +20,7 @@ shift
 
 . "$root/firewall.sh"
 . "$root/dns.sh"
+. "$root/xl-settings.sh"
 . "$root/activity.sh"
 . "$root/batch.sh"
 . "$root/custom.sh"
@@ -55,7 +56,7 @@ case "${action}" in
         reply=$run/activity-job-$job
         exec > "$reply.new" || exit 1
         ;;
-    start|stop|udp|options|mode|work-mode|proxy-mode|select|save|sub-import|batch-import|nodes-delete|config-import|custom-save|rules-update|rules-apply|core-replace|watch)
+    start|stop|udp|options|xl-dns-save|mode|work-mode|proxy-mode|select|save|sub-import|batch-import|nodes-delete|config-import|custom-save|rules-update|rules-apply|core-replace|watch)
         exec 8>"$run/activity.lock" || exit 1
         if [ "$action" = watch ]; then flock -n 8 || exit 0; else flock -x 8 || exit 1; fi
         ;;
@@ -99,7 +100,7 @@ ports=all
 resolver=
 china_dns=
 # 空值统一写成 "-"，否则 read 按空白分词会让后面的字段整体左移（曾把 proxy_mode 读成 china_dns）。
-settings_filter='[.enabled, (.udp // 1), (.proxy_local // 0), .mode, (.ports // "all"), (.node | if . == "" then "-" else . end), ((.dns // "") | if . == "" then "-" else . end), ((.china_dns // "") | if . == "" then "-" else . end), (.proxy_mode // "auto")] | join(" ")'
+settings_filter='[.enabled, (.udp // 1), (.proxy_local // 0), .mode, (.ports // "all"), (.node | if . == "" then "-" else . end), "-", "-", (.proxy_mode // "auto")] | join(" ")'
 if [ -f "$data/settings.json" ]; then
     settings_line=$("$jq" -er "$settings_filter" "$data/settings.json") || {
             echo '{"ok":false,"error":"storage"}'
@@ -195,9 +196,9 @@ stop_runtime() {
     local left=30
     if [ -f "$run/firewall" ]; then activity_note '撤除代理转发与 DNS 接管规则'; fi
     remove_firewall || return 1
-    # SmartDNS 与 Xray 互不依赖：同时发 TERM 再一起等退出，不再串行各等 3 秒。
+    # xl_dns 与 Xray 互不依赖：同时发 TERM 再一起等退出，不再串行各等 3 秒。
     if dns_running; then
-        activity_note '停止 SmartDNS'
+        activity_note '停止 xl_dns'
         kill "$dns_pid" 2>/dev/null
     fi
     if running; then
@@ -212,7 +213,7 @@ stop_runtime() {
     if running; then kill -KILL "$pid" 2>/dev/null; fi
     if dns_running; then kill -KILL "$dns_pid" 2>/dev/null; fi
     stop_dns
-    rm -f "$run/pid" "$run/config.json" "$run/live-pending" "$run/effective-mode"
+    rm -f "$run/pid" "$run/config.json" "$run/live-pending" "$run/effective-mode" "$run/dns-relay-epoch" "$run/runtime-probe"
 }
 
 error_state() {
@@ -229,18 +230,50 @@ sync_watch_cron() {
     fi
 }
 
+phase_begin() {
+    read -r phase_at _ < /proc/uptime
+}
+
+phase_end() {
+    [ "$logging" = 1 ] || return 0
+    local now elapsed
+    read -r now _ < /proc/uptime
+    elapsed=$(awk -v a="$phase_at" -v b="$now" 'BEGIN {printf "%.2f", b-a}')
+    activity_note "$1：${elapsed}s"
+}
+
+prepare_rule_lists() {
+    local rules=$1 key
+    key=$(sha256sum "$rules/gfwlist.gz" "$rules/chnlist.gz") || return 1
+    if [ -s "$run/gfw-domains" ] && [ -s "$run/chn-domains" ] &&
+        [ "$(cat "$run/rule-lists.key" 2>/dev/null)" = "$key" ]; then return 0; fi
+    rm -f "$run/rule-lists.key"
+    # The other worker renders the node; decompress serially here to cap concurrency at two.
+    if ! { gzip -dc "$rules/gfwlist.gz" > "$run/gfw-domains.new" &&
+        gzip -dc "$rules/chnlist.gz" > "$run/chn-domains.new"; } ||
+        [ ! -s "$run/gfw-domains.new" ] || [ ! -s "$run/chn-domains.new" ]; then
+        rm -f "$run/gfw-domains.new" "$run/chn-domains.new"
+        return 1
+    fi
+    mv -f "$run/gfw-domains.new" "$run/gfw-domains" && mv -f "$run/chn-domains.new" "$run/chn-domains" &&
+        printf '%s\n' "$key" > "$run/rule-lists.key"
+}
+
 generate() {
     local kind=${2:-global} rules=${3:-$(rules_path)}
     local network=tcp trusted=${6-$resolver} china=${7-$china_dns} bypass=0 lan_socks=0
     [ "$(effective_mode)" = socks ] && lan_socks=1
     if [ "${9:-$proxy_local}" = 1 ]; then bypass=$((bypass_mark)); fi
     if [ "${4:-$udp}" = 1 ]; then network=tcp,udp; fi
-    "$jq" -e --argjson port "$port" --arg network "$network" \
-        -f "$root/config.jq" "$1" > "$run/base.json" || return 1
-    prepare_custom "${8:-$custom_file}" || return 1
-    gzip -dc "$rules/gfwlist.gz" > "$run/gfw-domains" &&
-        gzip -dc "$rules/chnlist.gz" > "$run/chn-domains" &&
-        write_dns_config "$trusted" "$china" "$bypass" || return 1
+    phase_begin
+    local prepared node_ok=0 rules_ok=0
+    ( "$jq" -e --argjson port "$port" --arg network "$network" \
+        -f "$root/config.jq" "$1" > "$run/base.json" ) & prepared=$!
+    prepare_rule_lists "$rules" || rules_ok=1
+    wait "$prepared" || node_ok=1
+    [ "$rules_ok:$node_ok" = 0:0 ] || return 1
+    prepare_custom "${8:-$custom_file}" && write_dns_config "$trusted" "$china" "$bypass" "$rules" || return 1
+    phase_end '节点与 DNS 规则准备'
     if [ "$kind" != global ] || [ -s "$run/black_domains" ] || [ -s "$run/white_domains" ]; then
         "$jq" -ce --arg mode "$kind" --rawfile gfw "$run/gfw-domains" --rawfile chn /dev/null \
             --rawfile black "$run/black_domains" --rawfile white "$run/white_domains" \
@@ -259,8 +292,10 @@ generate() {
 }
 
 check_config() {
-    generate "$@" 2>"$run/check.log" &&
-        "$core" run -test -config "$run/pending.json" >"$run/check.log" 2>&1
+    generate "$@" 2>"$run/check.log" || return 1
+    phase_begin
+    "$core" run -test -config "$run/pending.json" >"$run/check.log" 2>&1 || return 1
+    phase_end 'Xray 全量配置校验'
 }
 
 has_listener() {
@@ -353,7 +388,7 @@ conflict_plugin() {
 
 launch_runtime() {
     local attempt=0 limit=64 started_pid proxy_udp=${1:-$udp} proxy_ports=${2:-$ports} proxy_mode=${3:-$mode}
-    local force=0 local_proxy=${4:-$proxy_local}
+    local force=0 local_proxy=${4:-$proxy_local} dns_started=0
     if [ -s "$run/black_ips" ]; then force=1; fi
     if has_listener tcp || { [ "$proxy_udp" = 1 ] && has_listener udp; } ||
         { [ "$force" = 1 ] && { has_listener tcp "$forced_port" || has_listener udp "$forced_port"; }; } ||
@@ -363,14 +398,13 @@ launch_runtime() {
         error_state port
         return 1
     fi
-    activity_note '启动 DNS 服务，加载国内和可信 DNS'
-    if ! start_dns; then stop_runtime; error_state dns_start; return 1; fi
     if ! mv -f "$run/pending.json" "$run/config.json"; then
         stop_runtime
         error_state storage
         return 1
     fi
-    activity_note '启动 Xray，等待透明代理监听就绪'
+    activity_note '启动 Xray，等待本机 SOCKS 和代理监听就绪'
+    phase_begin
     nohup "$core" run -config "$run/config.json" </dev/null >"$run/service.log" 2>&1 7>&- 8>&- 9>&- &
     started_pid=$!
     if ! record_process "$run/pid" "$started_pid"; then
@@ -381,7 +415,23 @@ launch_runtime() {
     fi
     while [ "$attempt" -lt "$limit" ]; do
         if ! kill -0 "$started_pid" 2>/dev/null; then break; fi
-        if running && listeners_ready "$proxy_udp" "$force" && has_listener tcp "$metrics_port"; then
+        if running && core_listeners_ready "$proxy_udp" "$force" && has_listener tcp "$metrics_port"; then
+            if [ "$dns_started" = 0 ]; then
+                phase_end 'Xray 监听就绪'
+                activity_note '本机 SOCKS 已就绪，启动 xl_dns'
+                phase_begin
+                if ! start_dns; then error_state dns_start; break; fi
+                dns_started=1
+            elif ! dns_running; then
+                error_state dns_start
+                break
+            fi
+            if ! dns_ready; then
+                attempt=$((attempt + 1))
+                usleep 250000 2>/dev/null || sleep 1
+                continue
+            fi
+            phase_end 'xl_dns 监听就绪'
             if [ "$(effective_mode)" = socks ]; then
                 activity_note '监听已就绪，SOCKS 模式不接管网关流量'
                 rm -f "$run/error"
@@ -389,8 +439,10 @@ launch_runtime() {
                 return 0
             fi
             activity_note '监听已就绪，应用防火墙和 DNS 规则'
+            phase_begin
             if add_firewall "$proxy_udp" "$proxy_ports" "$proxy_mode" "$local_proxy" &&
                 firewall_ready "$proxy_udp" "$proxy_ports" "$local_proxy"; then
+                phase_end '防火墙挂接与核验'
                 if [ "$local_proxy" = 1 ]; then activity_note '已启用本机流量代理'; fi
                 if [ "$proxy_udp" = 1 ]; then activity_note '已确认 TCP 与 UDP 代理规则生效'
                 else activity_note '已确认 TCP 代理生效，UDP 按固件规则转发'; fi
@@ -405,9 +457,11 @@ launch_runtime() {
         attempt=$((attempt + 1))
         usleep 250000 2>/dev/null || sleep 1
     done
-    if running && ! dns_running; then error_state dns_start; fi
+    if [ ! -f "$run/error" ]; then
+        if [ "$dns_started" = 1 ] && running && ! dns_ready; then error_state dns_start
+        else error_state core; fi
+    fi
     stop_runtime
-    [ -f "$run/error" ] || error_state core
     return 1
 }
 
@@ -450,7 +504,132 @@ switch_runtime() {
     fi
     rm -f "$run/error"
     stop_runtime || { error_state cleanup; return 1; }
-    launch_runtime "${4:-$udp}" "${5:-$ports}" "${2:-$mode}" "${9:-$proxy_local}"
+    if launch_runtime "${4:-$udp}" "${5:-$ports}" "${2:-$mode}" "${9:-$proxy_local}"; then
+        rm -f "$run/core-switch.previous" "$run/core-switch.target"
+        return 0
+    fi
+    return 1
+}
+
+# Only called under the runtime lock. Keep DNS, its address sets and hooks intact.
+set_relay_epoch() {
+    printf '%s\n' "$1" > "$run/dns-relay-epoch.new" && mv -f "$run/dns-relay-epoch.new" "$run/dns-relay-epoch"
+}
+
+stop_core_only() {
+    local left=30
+    if running; then kill "$pid" 2>/dev/null || return 1; fi
+    while running && [ "$left" -gt 0 ]; do
+        usleep 100000 2>/dev/null || sleep 1
+        left=$((left - 1))
+    done
+    running && return 1
+    rm -f "$run/pid"
+}
+
+launch_core_only() {
+    local started attempt=0
+    nohup "$core" run -config "$run/config.json" </dev/null >"$run/service.log" 2>&1 7>&- 8>&- 9>&- &
+    started=$!
+    if ! record_process "$run/pid" "$started"; then kill "$started" 2>/dev/null || :; return 1; fi
+    while [ "$attempt" -lt 64 ]; do
+        kill -0 "$started" 2>/dev/null || return 1
+        if running && core_listeners_ready && has_listener tcp "$metrics_port"; then return 0; fi
+        attempt=$((attempt + 1))
+        usleep 250000 2>/dev/null || sleep 1
+    done
+    return 1
+}
+
+runtime_probe() (
+    exec 7>&- 8>&- 9>&-
+    local birth current target token i=0 np output result=degraded dns_result=degraded
+    read -r target birth < "$run/pid" || exit 0
+    token=$target-$birth
+    if ! ( : > "$run/probe-$token.tx" && : > "$run/probe-$token.rx" ); then exit 0; fi
+    trap 'rm -f "$run/probe-$token.tx" "$run/probe-$token.rx"' EXIT
+    # SOCKS greeting followed by a CONNECT to a fixed public HTTPS service.
+    printf '\005\001\000\005\001\000\003\017www.gstatic.com\001\273' > "$run/probe-$token.tx"
+    busybox nc -w 3 127.0.0.1 "$socks_port" < "$run/probe-$token.tx" > "$run/probe-$token.rx" 2>/dev/null &
+    np=$!
+    while [ "$i" -lt 12 ]; do
+        current=$(busybox hexdump -n 5 -v -e '5/1 "%02x"' "$run/probe-$token.rx" 2>/dev/null)
+        case "$current" in 0500050000*) result=ok; break;; 050005*) [ "${#current}" -lt 10 ] || break;; esac
+        kill -0 "$np" 2>/dev/null || break
+        usleep 250000 2>/dev/null || sleep 1
+        i=$((i+1))
+    done
+    kill "$np" 2>/dev/null || :
+    wait "$np" 2>/dev/null || :
+    for i in 1 2; do
+        process_is "$target" "$birth" "$core" || exit 0
+        if output=$("$root/dnsclient" -4 -q -p "$dns_port" -t 5 -i 1 @127.0.0.1 "k3-$token-$$-$i.1.1.1.1.sslip.io" 2>/dev/null) && [ "$output" = 1.1.1.1 ]; then
+            dns_result=ok
+            break
+        fi
+    done
+    process_is "$target" "$birth" "$core" || exit 0
+    printf '%s %s %s %s\n' "$target" "$birth" "$result" "$dns_result" > "$run/runtime-probe.$$.new" &&
+        mv -f "$run/runtime-probe.$$.new" "$run/runtime-probe"
+)
+
+queue_runtime_probe() {
+    runtime_probe </dev/null >/dev/null 2>&1 &
+}
+
+can_switch_core_only() {
+    [ "$action" = select ] && [ "$enabled" = 1 ] && [ ! -e "$run/core-switch.previous" ] &&
+        [ ! -e "$run/live-pending" ] && [ -s "$run/config.json" ] &&
+        running && listeners_ready && has_listener tcp "$metrics_port" && dns_upstream_current && ! other_proxy &&
+        [ "$(runtime_mode)" = "$(effective_mode)" ] &&
+        { [ "$(runtime_mode)" != gateway ] || firewall_fast_ok; }
+}
+
+restore_core_only() {
+    [ -s "$run/core-switch.previous" ] || return 1
+    set_relay_epoch "switching:restore:$$" && stop_core_only &&
+        cp "$run/core-switch.previous" "$run/core-switch.next" &&
+        mv -f "$run/core-switch.next" "$run/config.json" && launch_core_only &&
+        set_relay_epoch "ready:$(cat "$run/pid")" || return 1
+    rm -f "$run/core-switch.previous" "$run/core-switch.target"
+    activity_note '已恢复原 Xray，DNS 和防火墙保持运行'
+}
+
+switch_core_only() {
+    local network=tcp
+    [ "$udp" != 1 ] || network=tcp,udp
+    phase_begin
+    "$jq" -ce --argjson port "$port" --arg network "$network" -f "$root/config.jq" "$1" > "$run/node-check.json" 2>"$run/check.log" &&
+        "$core" run -test -config "$run/node-check.json" >"$run/check.log" 2>&1 &&
+        "$jq" -ce --slurpfile node "$run/node-check.json" '
+            ($node[0].outbounds[0] | select(.tag == "node")) as $next |
+            if ([.outbounds[] | select(.tag == "node")] | length) != 1 then error("unexpected outbounds")
+            else .outbounds |= map(if .tag == "node" then
+                (if .streamSettings.sockopt.mark != null then
+                    .streamSettings.sockopt.mark as $mark | $next | .streamSettings.sockopt.mark=$mark
+                 else $next end)
+                else . end) end
+        ' "$run/config.json" > "$run/core-switch.next" || {
+            rm -f "$run/node-check.json" "$run/core-switch.next"; error_state config; return 1;
+        }
+    rm -f "$run/node-check.json"
+    phase_end '新节点预检与出站替换准备'
+    printf '%s\n' "$2" > "$run/core-switch.target" && cp "$run/config.json" "$run/core-switch.previous.new" &&
+        mv -f "$run/core-switch.previous.new" "$run/core-switch.previous" || { error_state storage; return 1; }
+    activity_note '仅重启 Xray，保留 DNS 和防火墙'
+    phase_begin
+    if set_relay_epoch "switching:$$" && stop_core_only &&
+        mv -f "$run/core-switch.next" "$run/config.json" && launch_core_only &&
+        set_relay_epoch "ready:$(cat "$run/pid")"; then
+        phase_end '停止旧核心至新核心监听就绪'
+        return 0
+    fi
+    if ! restore_core_only; then
+        changed=1
+        rollback_runtime
+        rm -f "$run/core-switch.previous" "$run/core-switch.target"
+    fi
+    error_state core
 }
 
 rollback_runtime() {
@@ -515,7 +694,13 @@ apply_settings() {
     settings_json "$next_enabled" "$next_active" "$next_mode" "$next_udp" "$next_ports" "$next_dns" "$next_china" "$next_local" "$next_work" > "$data/settings.new" ||
         { error_state storage; return 1; }
     local live=0
-    if [ "$action" = options ] && [ "$next_enabled:$enabled" = 1:1 ] && [ "$next_work" = "$work_mode" ] &&
+    if [ "$next_enabled" = 1 ] && [ "$next_active" != "$active" ] && can_switch_core_only; then
+        live=2
+        if ! switch_core_only "$data/nodes/$next_active.json" "$next_active"; then
+            rm -f "$data/settings.new"
+            return 1
+        fi
+    elif [ "$action" = options ] && [ "$next_enabled:$enabled" = 1:1 ] && [ "$next_work" = "$work_mode" ] &&
         [ "$next_active:$next_mode:$next_udp:$next_local" = "$active:$mode:$udp:$proxy_local" ] &&
         running && core_listeners_ready && ! other_proxy; then
         live=1
@@ -545,10 +730,18 @@ apply_settings() {
         error_state storage
         work_mode=$previous_work
         if [ "$live" = 1 ]; then restore_live_options "$next_ports" "$next_dns" "$next_china"
+        elif [ "$live" = 2 ]; then
+            if ! restore_core_only; then changed=1; rollback_runtime; fi
         else rollback_runtime; fi
         return 1
     fi
     work_mode=$next_work
+    if [ "$live" = 2 ]; then
+        rm -f "$run/core-switch.previous" "$run/core-switch.target"
+    fi
+    if [ "$next_enabled" = 1 ] && { [ "$live" = 2 ] || [ "$changed" = 1 ]; }; then
+        queue_runtime_probe
+    fi
     rm -f "$data/active" "$run/error" "$run/live-pending"
     sync_watch_cron "$next_enabled"
     if [ "$next_enabled" = 1 ]; then
@@ -601,7 +794,8 @@ firewall_verified() {
 }
 
 health_issue() {
-    if ! running; then echo core
+    if [ -s "$run/core-switch.previous" ]; then echo core-switch
+    elif ! running; then echo core
     elif ! core_listeners_ready; then echo listener
     elif [ -f "$run/live-pending" ]; then echo pending
     elif ! dns_ready; then echo dns
@@ -632,14 +826,28 @@ reconcile() {
     [ -n "$issue" ] || return 0
     if [ "$logging" != 1 ]; then begin_activity; fi
     case "$issue" in
+        core-switch)
+            local target
+            read -r target < "$run/core-switch.target" || target=
+            if [ "$target" = "$active" ]; then
+                if ! { running && core_listeners_ready && has_listener tcp "$metrics_port"; }; then
+                    switch_runtime "$data/nodes/$active.json" "$mode" "$(rules_path)" || return 1
+                fi
+                rm -f "$run/core-switch.previous" "$run/core-switch.target"
+            elif ! restore_core_only; then
+                switch_runtime "$data/nodes/$active.json" "$mode" "$(rules_path)" || return 1
+                rm -f "$run/core-switch.previous" "$run/core-switch.target"
+            fi
+            queue_runtime_probe
+            return 0 ;;
         core|listener)
             if [ "$issue" = core ]; then activity_note 'Xray 进程已退出，重新启动'
             else activity_note '复查确认 Xray 监听端口缺失，重新加载'; fi
             switch_runtime "$data/nodes/$active.json" "$mode" "$(rules_path)"
             return $? ;;
         dns|upstream)
-            if [ "$issue" = upstream ]; then activity_note '宽带 DNS 已变化，更新 SmartDNS'
-            else activity_note 'SmartDNS 进程或监听异常，恢复 DNS'; fi
+            if [ "$issue" = upstream ]; then activity_note '宽带 DNS 已变化，更新 xl_dns'
+            else activity_note 'xl_dns 进程或监听异常，恢复 DNS'; fi
             refresh_dns "$resolver" "$china_dns" || { error_state dns_start; return 1; } ;;
     esac
     if [ "$issue" = pending ]; then
@@ -727,8 +935,30 @@ save_node() {
         '{ok:true,$id,$connection_changed,$runtime}'
 }
 
+core_version() {
+    local key cached_key cached_version banner ver cache=$run/core-version.cache
+    [ -x "$core" ] || return 1
+    key=$(LC_ALL=C ls -Lidlc "$core" 2>/dev/null) || return 1
+    if [ -r "$cache" ]; then
+        { IFS= read -r cached_key && IFS= read -r cached_version; } < "$cache" &&
+            [ "$key" = "$cached_key" ] && [ ! "$core" -nt "$cache" ] && [ -n "$cached_version" ] &&
+            { printf '%s\n' "$cached_version"; return 0; }
+    fi
+    banner=$("$core" version 2>/dev/null) || return 1
+    ver=$(printf '%s\n' "$banner" | awk 'NR==1 && $1=="Xray" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+([+.-][A-Za-z0-9.+-]+)?$/ {print $2}')
+    [ -n "$ver" ] || return 1
+    if [ "$key" = "$(LC_ALL=C ls -Lidlc "$core" 2>/dev/null)" ]; then
+        { printf '%s\n%s\n' "$key" "$ver" > "$cache.new" && mv -f "$cache.new" "$cache"; } 2>/dev/null || :
+    fi
+    printf '%s\n' "$ver"
+}
+
 status_json() {
-    local up=false effective conflict=false conflict_by=
+    local up=false effective conflict=false conflict_by= xray_version probe_pid probe_birth socks_probe=unknown dns_probe_state=unknown
+    if [ -r "$run/runtime-probe" ] && read -r probe_pid probe_birth socks_probe dns_probe_state < "$run/runtime-probe"; then
+        if ! process_is "$probe_pid" "$probe_birth" "$core"; then socks_probe=unknown; dns_probe_state=unknown; fi
+    fi
+    xray_version=$(core_version) || xray_version=—
     # 显示本次运行实际生效的模式；未运行时回落到按 sw_mode 推算的目标模式。
     effective=$(runtime_mode)
     if running && listeners_ready; then up=true; fi
@@ -740,11 +970,11 @@ status_json() {
         --arg proxy_mode "$work_mode" --arg router_mode "$(router_mode)" --arg effective_mode "$effective" \
         --argjson lan_socks_port "$lan_socks_port" \
         --arg default_trust_dns "$default_trust_dns" --arg default_china_dns "$default_china_dns" \
-        --arg error "$(read_error)" --arg version "$(cat "$root/version")" \
+        --arg error "$(read_error)" --arg version "$xray_version" \
         --arg plugin_version "$(dbus get softcenter_module_k3xray_version 2>/dev/null)" \
         --argjson conflict "$conflict" \
-        --arg conflict_by "$conflict_by" \
-        '{ok:true,running:$running,active:$active,enabled:($enabled == 1),udp:($udp == 1),proxy_local:($proxy_local == 1),
+        --arg conflict_by "$conflict_by" --arg socks_probe "$socks_probe" --arg dns_probe "$dns_probe_state" \
+        '{ok:true,probe:{socks:$socks_probe,dns:$dns_probe},running:$running,active:$active,enabled:($enabled == 1),udp:($udp == 1),proxy_local:($proxy_local == 1),
           $mode,$ports,kernel:"xwt",$dns,$china_dns,$error,$version,$plugin_version,$conflict,$conflict_by,kernels:{xwt:$version},
           $proxy_mode,$router_mode,$effective_mode,$lan_socks_port,
           dns_defaults:{trust:$default_trust_dns,china:$default_china_dns}}'
@@ -986,6 +1216,8 @@ live_stop() {
 
 case "$action" in
     status) status_json; exit $? ;;
+    xl-dns-get) xl_status; exit $? ;;
+    xl-dns-save) xl_save "$@" || { echo '{"ok":false,"error":"xl_dns_save"}'; exit 1; }; exit 0 ;;
     live-start) live_start; exit $? ;;
     live-stop) live_stop; exit $? ;;
     runtime-sample) live_beat && echo '{"ok":true}'; exit $? ;;

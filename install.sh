@@ -66,8 +66,8 @@ for item in "$BASE"/res/*; do
     cp -f "$item" /www/res/
 done
 
-# 旧版内核文件名，改名后不再使用
-rm -f /koolshare/k3xray/xray-xwt
+# 旧版内核 / DNS 文件名，改名后不再使用
+rm -f /koolshare/k3xray/xray-xwt /koolshare/k3xray/smartdns
 
 for item in "$BASE"/jffs/scripts/*; do
     [ -f "$item" ] || continue
@@ -83,7 +83,8 @@ chmod 644 /koolshare/k3xray/*.jq \
           /koolshare/res/k3xray-*.js 2>/dev/null || true
 chmod 755 /koolshare/k3xray/*.sh \
           /koolshare/k3xray/xray \
-          /koolshare/k3xray/smartdns \
+          /koolshare/k3xray/xl_dns \
+          /koolshare/k3xray/k3-helper \
           /koolshare/k3xray/dnsclient \
           /koolshare/k3xray/jq \
           /koolshare/scripts/*.sh 2>/dev/null || true

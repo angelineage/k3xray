@@ -15,6 +15,9 @@ export PATH=/koolshare/bin:/sbin:/usr/sbin:/bin:/usr/bin
 # Use RAM-resident toolchain to avoid re-reading squashfs (mtdblock4) on cold cache.
 [ -f /koolshare/k3xray/memcache.sh ] && . /koolshare/k3xray/memcache.sh
 run=/tmp/k3xray
+if [ -x /koolshare/k3xray/k3-helper ]; then
+    exec /koolshare/k3xray/k3-helper sample "$run"
+fi
 
 read -r pid birth < "$run/pid" 2>/dev/null
 case $pid in ''|*[!0-9]*) echo '{"ok":true,"available":false}'; exit ;; esac
@@ -23,7 +26,7 @@ epoch=$pid-$birth
 
 # Only /proc is touched: one awk for the CPU/memory resources, one nc+awk for
 # the traffic counters. RSS here covers the Xray core only (the daemon's
-# sample adds SmartDNS and itself); the panel holds the previous value for
+# sample adds xl_dns and itself); the panel holds the previous value for
 # the second this fallback is visible, so the difference is never rendered.
 resources=$(awk -v birth="$birth" '
     FILENAME == "/proc/stat" && $1 == "cpu" {

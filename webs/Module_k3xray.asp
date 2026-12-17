@@ -410,7 +410,29 @@ body.k3-page { background-color: #21333e; }
 .k3-panel .field-grid .wide { grid-column: 1 / -1; }
 /* 操作列与同行表单控件底边对齐（工作模式等 标签+控件 两行结构） */
 .k3-panel .field-grid > .actions { align-items: flex-end; }
-.k3-panel #options .actions { margin-top: 8px; }
+.k3-panel .settings-controls select,
+.k3-panel .settings-controls input:not([type="checkbox"]) {
+    display: block; width: 100%; min-width: 0; height: 28px;
+    box-sizing: border-box; margin-top: 4px; padding: 4px 7px;
+    color: var(--muted); font: 400 12px/18px "Microsoft YaHei", Arial, sans-serif;
+    background: #25363f; border: 1px solid #667d88; border-radius: 5px;
+}
+.k3-panel .settings-controls input::placeholder { color: #a1b5bf; opacity: 1; }
+.k3-panel .settings-controls [hidden], .k3-panel #xl-result:empty { display: none !important; }
+.k3-panel .settings-controls .xl-field { min-width: 0; }
+.k3-panel .settings-controls .xl-field label[for] { display: block; }
+.k3-panel .settings-controls .xl-field label[id] { display: block; margin-top: 5px; }
+.k3-panel .settings-controls details { margin: 6px 0; color: var(--muted); font-size: 12px; }
+.k3-panel .settings-controls summary { cursor: pointer; }
+.k3-panel .settings-controls .xl-advanced-options { margin: 8px 0 0; }
+.k3-panel .settings-controls .xl-advanced-options .option-checkbox { min-height: 22px; }
+.k3-panel .settings-controls .xl-advanced-options input[type="checkbox"] { flex: 0 0 auto; width: auto; margin: 0; }
+.k3-panel .settings-controls .xl-advanced-hint { margin: 4px 0 0; }
+.k3-panel .settings-toolbar { margin-top: 8px; }
+.k3-panel .settings-toolbar button { min-width: 96px; }
+.k3-panel .settings-toolbar button:disabled { background: var(--inset); border-color: var(--line); }
+.k3-panel .settings-dns-label { margin-top: 8px; color: var(--muted); font-size: 12px; }
+.k3-panel #xl-result { margin: 5px 0 0; }
 
 /* 工作模式模块 */
 section[aria-labelledby="workmode-title"] { padding: 10px 12px; }
@@ -450,7 +472,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
 }
 @media (max-width: 550px) {
     .k3-panel .field-grid, .k3-panel #rule-versions { grid-template-columns: 1fr; }
-    .k3-panel #options .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .k3-panel .settings-controls .field-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { .k3-panel .toggle input::before { transition: none; } }
 
@@ -524,7 +546,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
     <script defer src="/res/k3xray-links.js?v=0.5.6"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.5.9&amp;rev=20261216-1825"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.5.9&amp;rev=node-test-persist-1"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
@@ -744,7 +766,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     </section>
     <section aria-labelledby="options-title">
         <h2 id="options-title">分流与 DNS 设置</h2>
-        <form id="options">
+        <form id="options" class="settings-controls">
             <div class="field-grid">
                 <label>分流模式
                     <select id="mode" disabled>
@@ -759,6 +781,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                         <option value="web">80、443</option>
                     </select>
                 </label>
+                <div hidden style="display:none">
                 <label>国内 DNS
                         <span class="dns-pair">
 <span class="dns-slot" data-kind="china" data-slot="primary">
@@ -817,16 +840,67 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                     <small id="trust-dns-hint" class="hint">自动＝默认 DoH：8.8.8.8、1.0.0.1（经节点查询）</small>
                     <small id="trust-dns-error" class="dns-error error" hidden></small>
                 </label>
+                </div>
             </div>
             <div class="option-toggles">
                 <label class="option-checkbox"><input type="checkbox" id="udp" disabled>接管 UDP 流量</label>
                 <label class="option-checkbox" title="勾选后路由器自身发出的流量也走代理，仅网关透明代理模式生效">
                     <input type="checkbox" id="proxy-local" disabled>代理本机流量</label>
             </div>
-            <div class="actions">
-                <button class="primary" id="save-options" type="submit" disabled>保存设置</button>
+            <div class="actions settings-toolbar">
+                <button class="primary" id="save-options" type="submit" disabled>保存分流设置</button>
             </div>
         </form>
+        <div class="xl-subsection">
+        <div class="row settings-dns-label"><span>DNS 上游</span><span id="xl-status" class="hint" role="status">正在读取状态…</span></div>
+        <form id="xl-form" class="settings-controls">
+          <div class="field-grid">
+           <div class="xl-field">
+            <label for="xl-china-preset">国内 DNS</label>
+            <select id="xl-china-preset" disabled>
+                <option value="">自动（宽带 DNS，备用 119.28.28.28）</option>
+                <option value="223.5.5.5,223.6.6.6">阿里公共 DNS</option>
+                <option value="119.29.29.29,119.28.28.28">腾讯 DNSPod</option>
+                <option value="114.114.114.114,114.114.115.115">114 DNS</option>
+                <option value="custom">自定义…</option>
+            </select>
+            <label id="xl-china-custom" hidden>自定义国内 DNS <input id="xl-china" type="text" maxlength="386" placeholder="例如 wan,119.28.28.28"></label>
+           </div>
+           <div class="xl-field">
+            <label for="xl-trust-preset">可信 DoH</label>
+            <select id="xl-trust-preset" disabled>
+                <option value="">默认（Google 主用，Cloudflare 备用）</option>
+                <option value="https://8.8.8.8/dns-query,https://8.8.4.4/dns-query">Google Public DNS</option>
+                <option value="https://1.1.1.1/dns-query,https://1.0.0.1/dns-query">Cloudflare</option>
+                <option value="https://9.9.9.9/dns-query,https://149.112.112.112/dns-query">Quad9</option>
+                <option value="custom">自定义…</option>
+            </select>
+            <label id="xl-trust-custom" hidden>自定义可信 DoH <input id="xl-trust" type="text" maxlength="578" placeholder="例如 https://dns.google/dns-query"></label>
+           </div>
+          </div>
+            <details>
+                <summary>高级设置</summary>
+                <div class="field-grid">
+                <label class="xl-field">缓存条数 <input id="xl-cache" type="number" min="0" max="8192" required></label>
+                <label class="xl-field">过期应答（秒） <input id="xl-stale" type="number" min="0" max="3600" required></label>
+                <div class="xl-field wide">
+                <label for="xl-ecs-preset">可信 DoH 的 ECS</label>
+                    <select id="xl-ecs-preset" disabled>
+                        <option value="">关闭（不发送客户端网段）</option>
+                        <option value="custom">自定义网段…</option>
+                    </select>
+                <label id="xl-ecs-custom" hidden>自定义 ECS <input id="xl-ecs" type="text" maxlength="18" placeholder="填写 IPv4/CIDR"></label>
+                </div>
+                </div>
+                <div class="option-toggles xl-advanced-options">
+                    <label class="option-checkbox"><input id="xl-dual" type="checkbox"><span>未分类域名双查</span></label>
+                </div>
+                <p class="hint xl-advanced-hint">双查会同时查询国内和可信上游；ECS 会向可信上游发送指定网段。缓存参数填 0 表示关闭。</p>
+            </details>
+            <div class="actions settings-toolbar"><button id="xl-save" type="submit" class="primary" disabled>保存 DNS 设置</button></div>
+            <p id="xl-result" role="status"></p>
+        </form>
+        </div>
     </section>
     <section aria-labelledby="rules-title">
         <div class="row">

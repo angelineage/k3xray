@@ -621,15 +621,21 @@
     }
 
     async function readNodeTestResults(job) {
+        return rpc("node-test-status", job, "-");
+    }
+
+    async function loadSavedNodeTest() {
         const pageIds = nodes.map(node => node.id).join(",") || "-";
-        const result = await rpc("node-test-status", job, pageIds);
-        if (job === nodeTestJob) {
-            for (const [nodeId, ms] of Object.entries(result.values)) {
-                if (!obsoleteTests.has(nodeId)) testValues.set(nodeId, ms);
-            }
-            renderNodeTestResults();
+        const result = await rpc("node-test-status", "latest", pageIds);
+        if ((nodes.map(node => node.id).join(",") || "-") !== pageIds) return;
+        for (const node of nodes) testValues.delete(node.id);
+        for (const [nodeId, ms] of Object.entries(result.values)) testValues.set(nodeId, ms);
+        renderNodeTestResults();
+        if (!testingNodes && result.at && Object.keys(result.values).length) {
+            const message = element("node-test-feedback");
+            message.textContent = "上次测速：" + new Date(result.at * 1000).toLocaleString();
+            message.hidden = false;
         }
-        return result;
     }
 
     async function loadNodePage(page = nodePage) {
@@ -641,14 +647,13 @@
         firstNode = result.first;
         activeNode = result.active_node;
         renderNodePage();
-        if (nodeTestJob) void readNodeTestResults(nodeTestJob).catch(() => {});
+        void loadSavedNodeTest().catch(() => {});
     }
 
     async function testAllNodes() {
         if (testingNodes || !nodeTotal) return;
         const message = element("node-test-feedback");
         const button = element("test-nodes");
-        testValues.clear();
         obsoleteTests.clear();
         nodeTestJob = "";
         testingNodes = true;
@@ -666,6 +671,7 @@
                 if (id !== nodeTestJob) return;
                 if (result.state === "failed") throw new Error(messages[result.error] || messages.node_test_start);
                 if (result.state === "done") {
+                    await loadSavedNodeTest();
                     message.textContent = "测试完成，" + result.success + " 条连通，" + (result.count - result.success) + " 条失败。";
                     break;
                 }
@@ -2112,6 +2118,59 @@
             }, true, error => feedback(uiError(error), true));
         });
     }
+    const xlPresetFields = ["china", "trust", "ecs"];
+    function xlPresetMode(id) {
+        const box = element(`xl-${id}`), custom = element(`xl-${id}-preset`).value === "custom";
+        element(`xl-${id}-custom`).hidden = !custom;
+        box.disabled = !custom;
+        box.required = custom;
+    }
+    function xlPresetValue(id) {
+        const value = element(`xl-${id}-preset`).value;
+        return value === "custom" ? element(`xl-${id}`).value.trim() : value;
+    }
+    for (const id of xlPresetFields) {
+        element(`xl-${id}-preset`).addEventListener("change", () => {
+            xlPresetMode(id);
+            if (!element(`xl-${id}`).disabled) element(`xl-${id}`).focus();
+        });
+    }
+    function showXl(data) {
+        const p = data.profile;
+        element("xl-status").textContent = data.running ? "xl_dns 正在运行" : data.enabled ? "xl_dns 未就绪" : "代理已关闭，xl_dns 未运行";
+        for (const id of xlPresetFields) {
+            const menu = element(`xl-${id}-preset`), value = p[id] || "";
+            const preset = Array.from(menu.options).some(option => option.value !== "custom" && option.value === value);
+            menu.value = preset ? value : "custom";
+            element(`xl-${id}`).value = preset ? "" : value;
+            menu.disabled = false;
+            xlPresetMode(id);
+        }
+        element("xl-cache").value = p.cache_size;
+        element("xl-stale").value = p.cache_stale;
+        element("xl-dual").checked = p.dual;
+    }
+    async function loadXl() {
+        element("xl-save").disabled = true;
+        try { showXl(await rpc("xl-dns-get")); element("xl-save").disabled = false; }
+        catch (e) { element("xl-status").textContent = "无法读取 xl_dns 设置"; }
+    }
+    element("settings-tab").addEventListener("click", loadXl);
+    element("xl-form").addEventListener("submit", async event => {
+        event.preventDefault();
+        const btn = element("xl-save"), result = element("xl-result");
+        if (btn.disabled) return;
+        const val = id => element(`xl-${id}`).value.trim();
+        const list = id => xlPresetValue(id).split(",").map(x => x.trim()).join(",");
+        const trust = list("trust");
+        if (trust && !trust.split(",").every(x => x.startsWith("https://"))) { result.textContent = "可信上游只支持 HTTPS DoH。"; return; }
+        btn.disabled = true; result.textContent = "正在应用…";
+        try {
+            showXl(await rpc("xl-dns-save", list("china") || "-", trust || "-", val("cache"), val("stale"), String(element("xl-dual").checked), xlPresetValue("ecs") || "-"));
+            result.textContent = "DNS 设置已保存。";
+        } catch (e) { result.textContent = "未保存：请检查上游地址、参数和 DNS 连通性。"; }
+        finally { btn.disabled = false; }
+    });
     element("options").addEventListener("input", updateOptionsButton);
     element("options").addEventListener("change", updateOptionsButton);
     // 四个 DNS 槽位：选「自定义…」该槽变成输入框+↩（点 ↩ 或按 Esc 回到

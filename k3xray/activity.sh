@@ -54,7 +54,7 @@ finish_activity() {
                 port) error='代理或 DNS 监听端口已被占用' ;;
                 config) error='生成或校验核心配置失败' ;;
                 dns) error='DNS 地址格式无效' ;;
-                dns_start) error='SmartDNS 未能启动' ;;
+                dns_start) error='xl_dns 未能启动' ;;
                 firewall) error='防火墙规则应用失败' ;;
                 cleanup) error='未能确认代理规则已撤除' ;;
                 storage) error='无法保存配置' ;;

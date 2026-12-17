@@ -21,6 +21,10 @@ uncovered_domains() {
 
 merge_dns_domains() {
     [ -s "$run/black_domains" ] || [ -s "$run/white_domains" ] || return 0
+    if [ -x "$root/k3-helper" ]; then
+        "$root/k3-helper" lists "$run"
+        return $?
+    fi
     cat "$run/black_domains" "$run/white_domains" > "$run/custom-domains" || return 1
     uncovered_domains "$run/custom-domains" "$run/gfw-domains" > "$run/dns-gfw-domains" &&
         cat "$run/black_domains" >> "$run/dns-gfw-domains" &&
