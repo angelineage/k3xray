@@ -357,6 +357,13 @@ body.k3-page { background-color: #21333e; }
 #rule-source { white-space: nowrap; font-size: 12px; }
 #node-dialog, #custom-dialog { width: min(690px, calc(100vw - 24px)); max-height: 88vh; }
 #node-dialog::backdrop, #custom-dialog::backdrop { background: #0d1a22ba; }
+#lb-dialog { width: min(620px, calc(100vw - 24px)); max-height: 88vh; }
+#lb-dialog::backdrop { background: #0d1a22ba; }
+#lb-dialog .lb-members-field { margin: 10px 0 0; padding: 6px 10px 8px; border: 1px solid var(--line); border-radius: 6px; }
+#lb-dialog .lb-members-field legend { padding: 0 4px; color: var(--muted); font-size: 12px; }
+.k3-panel .lb-members { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 10px; max-height: 220px; overflow: auto; margin-top: 4px; }
+.k3-panel .lb-members label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer; }
+.k3-panel .lb-members input { margin: 0; width: auto; accent-color: var(--accent); }
 .k3-panel .subscription-name { display: block; width: 100%; min-width: 0; padding: 2px 0; border: 0;
     background: transparent; color: var(--accent); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .k3-panel .subscription-name:hover { text-decoration: underline; background: transparent; }
@@ -546,7 +553,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
     <script defer src="/res/k3xray-links.js?v=0.5.6"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.5.9&amp;rev=node-test-persist-1"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.5.9&amp;rev=lb-node-1"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
@@ -691,6 +698,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
                 <button id="test-nodes" class="icon-button icon-test" type="button" title="一键测试真连接" aria-label="一键测试真连接" disabled>⚡︎</button>
                 <button id="select-all-nodes" type="button" disabled>全选</button>
                 <button id="manual" type="button">手动添加</button>
+                <button id="lb-create" type="button" disabled title="勾选 2–8 个普通节点后创建负载均衡节点">负载均衡</button>
                 <button id="export-selected" type="button" disabled>导出</button>
                 <button id="delete-selected" type="button" disabled>删除</button>
             </div>
@@ -1024,6 +1032,36 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
         <div class="actions sub-preview-actions">
             <button id="sub-preview-cancel" type="button">取消</button>
             <button id="sub-preview-confirm" type="submit" class="primary" disabled>确认加入</button>
+        </div>
+    </form>
+</dialog>
+<dialog class="k3-panel" id="lb-dialog" aria-labelledby="lb-dialog-title">
+    <form id="lb-form">
+        <div class="row">
+            <h2 id="lb-dialog-title">新建负载均衡节点</h2>
+            <button id="lb-dialog-close" type="button">关闭</button>
+        </div>
+        <div class="field-grid">
+            <label>节点名称
+                <input id="lb-name" type="text" maxlength="96" autocomplete="off" spellcheck="false" required>
+            </label>
+            <label>调度策略
+                <select id="lb-strategy">
+                    <option value="leastPing">最低延迟（推荐，自动避开故障节点）</option>
+                    <option value="leastLoad">最低负载（自动避开故障节点）</option>
+                    <option value="roundRobin">轮询（不探测健康状态）</option>
+                    <option value="random">随机（不探测健康状态）</option>
+                </select>
+            </label>
+        </div>
+        <fieldset class="lb-members-field">
+            <legend>成员节点（勾选 2–8 个普通节点）</legend>
+            <div id="lb-members" class="lb-members"></div>
+        </fieldset>
+        <p class="hint">按新连接分配节点，同一条连接固定走一个节点，不会叠加单连接带宽。成员地区不同时同一网站会看到不同出口 IP，银行/支付等敏感站点请勿混用。</p>
+        <p id="lb-error" class="error" role="alert"></p>
+        <div class="actions">
+            <button id="lb-save" class="primary" type="submit">保存节点</button>
         </div>
     </form>
 </dialog>

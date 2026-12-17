@@ -11,6 +11,7 @@ operation_name() {
         options) echo '应用代理与 DNS 设置' ;;
         mode) echo '切换代理模式' ;;
         select) echo '切换节点' ;;
+        lb-save) echo '保存负载均衡节点' ;;
         rules-apply) echo '应用分流规则' ;;
         rules-update) echo '更新规则数据库' ;;
         custom-save) echo '应用自定义分流规则' ;;
@@ -54,6 +55,9 @@ finish_activity() {
                 port) error='代理或 DNS 监听端口已被占用' ;;
                 config) error='生成或校验核心配置失败' ;;
                 dns) error='DNS 地址格式无效' ;;
+                lb_pool) error='负载均衡节点需要 2–8 个不同的普通节点' ;;
+                lb_member) error='节点正被负载均衡节点使用，请先编辑或删除对应的均衡节点' ;;
+                lb_export) error='负载均衡节点不能导出为分享链接' ;;
                 dns_start) error='xl_dns 未能启动' ;;
                 firewall) error='防火墙规则应用失败' ;;
                 cleanup) error='未能确认代理规则已撤除' ;;

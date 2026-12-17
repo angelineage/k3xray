@@ -56,7 +56,7 @@ case "${action}" in
         reply=$run/activity-job-$job
         exec > "$reply.new" || exit 1
         ;;
-    start|stop|udp|options|xl-dns-save|mode|work-mode|proxy-mode|select|save|sub-import|batch-import|nodes-delete|config-import|custom-save|rules-update|rules-apply|core-replace|watch)
+    start|stop|udp|options|xl-dns-save|mode|work-mode|proxy-mode|select|lb-save|save|sub-import|batch-import|nodes-delete|config-import|custom-save|rules-update|rules-apply|core-replace|watch)
         exec 8>"$run/activity.lock" || exit 1
         if [ "$action" = watch ]; then flock -n 8 || exit 0; else flock -x 8 || exit 1; fi
         ;;
@@ -90,6 +90,28 @@ node_id() {
     [ "${#1}" -eq 32 ]
 }
 
+# ---- 负载均衡节点（kind:"lb"，存于 data/nodes/<id>.json，成员为普通节点 id） ----
+node_file_is_lb() {
+    [ -f "$1" ] && "$jq" -e '.kind == "lb"' "$1" >/dev/null 2>&1
+}
+
+node_file_is_normal() {
+    [ -f "$1" ] && ! node_file_is_lb "$1"
+}
+
+# 节点是否被任意负载均衡节点引用（被引用的成员节点禁止删除）
+node_in_any_lb() {
+    local file
+    for file in "$data/nodes/"*.json; do
+        [ -f "$file" ] || continue
+        if node_file_is_lb "$file" &&
+            "$jq" -e --arg id "$1" '.members | index($id) != null' "$file" >/dev/null 2>&1; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 enabled=0
 udp=1
 proxy_local=0
@@ -99,6 +121,8 @@ active=
 ports=all
 resolver=
 china_dns=
+# 节点配置目录（配置导入时临时指向待恢复目录）
+node_dir=$data/nodes
 # 空值统一写成 "-"，否则 read 按空白分词会让后面的字段整体左移（曾把 proxy_mode 读成 china_dns）。
 settings_filter='[.enabled, (.udp // 1), (.proxy_local // 0), .mode, (.ports // "all"), (.node | if . == "" then "-" else . end), "-", "-", (.proxy_mode // "auto")] | join(" ")'
 if [ -f "$data/settings.json" ]; then
@@ -262,20 +286,41 @@ prepare_rule_lists() {
 generate() {
     local kind=${2:-global} rules=${3:-$(rules_path)}
     local network=tcp trusted=${6-$resolver} china=${7-$china_dns} bypass=0 lan_socks=0
+    local lb_flag=false lb_files= lb_strategy=leastPing m
     [ "$(effective_mode)" = socks ] && lan_socks=1
     if [ "${9:-$proxy_local}" = 1 ]; then bypass=$((bypass_mark)); fi
     if [ "${4:-$udp}" = 1 ]; then network=tcp,udp; fi
+    if node_file_is_lb "$1"; then
+        # 负载均衡节点：成员必须是 2–8 个存在的普通节点，按成员顺序生成多个出站。
+        lb_flag=true
+        lb_strategy=$("$jq" -r '.strategy // "leastPing"' "$1" 2>/dev/null) || return 1
+        for m in $("$jq" -r '.members[]?' "$1" 2>/dev/null); do
+            if node_id "$m" && node_file_is_normal "$node_dir/$m.json"; then
+                lb_files="$lb_files $node_dir/$m.json"
+            else
+                lb_files=
+                break
+            fi
+        done
+        [ -n "$lb_files" ] || return 1
+    fi
     phase_begin
     local prepared node_ok=0 rules_ok=0
-    ( "$jq" -e --argjson port "$port" --arg network "$network" \
-        -f "$root/config.jq" "$1" > "$run/base.json" ) & prepared=$!
+    if [ "$lb_flag" = true ]; then
+        # shellcheck disable=SC2086
+        ( "$jq" -es --argjson port "$port" --arg network "$network" --arg strategy "$lb_strategy" \
+            -f "$root/lb.jq" $lb_files > "$run/base.json" ) & prepared=$!
+    else
+        ( "$jq" -e --argjson port "$port" --arg network "$network" \
+            -f "$root/config.jq" "$1" > "$run/base.json" ) & prepared=$!
+    fi
     prepare_rule_lists "$rules" || rules_ok=1
     wait "$prepared" || node_ok=1
     [ "$rules_ok:$node_ok" = 0:0 ] || return 1
     prepare_custom "${8:-$custom_file}" && write_dns_config "$trusted" "$china" "$bypass" "$rules" || return 1
     phase_end '节点与 DNS 规则准备'
     if [ "$kind" != global ] || [ -s "$run/black_domains" ] || [ -s "$run/white_domains" ]; then
-        "$jq" -ce --arg mode "$kind" --rawfile gfw "$run/gfw-domains" --rawfile chn /dev/null \
+        "$jq" -ce --arg mode "$kind" --argjson lb "$lb_flag" --rawfile gfw "$run/gfw-domains" --rawfile chn /dev/null \
             --rawfile black "$run/black_domains" --rawfile white "$run/white_domains" \
             --rawfile route "$rules/chnroute.txt" -f "$root/routing.jq" "$run/base.json" > "$run/routed.json" &&
             mv -f "$run/routed.json" "$run/base.json" || return 1
@@ -285,6 +330,7 @@ generate() {
     "$jq" -ce --argjson dns_port "$dns_port" --argjson socks_port "$socks_port" \
         --argjson lan_socks_port "$lan_socks_port" --argjson lan_socks "$lan_socks" \
         --argjson force "$force" --argjson forced_port "$forced_port" --argjson bypass "$bypass" \
+        --argjson lb "$lb_flag" \
         -f "$root/dns.jq" "$run/base.json" > "$run/pending.json"
     local result=$?
     rm -f "$run/base.json"
@@ -475,7 +521,7 @@ switch_runtime() {
     [ -x "$core" ] || { error_state core; return 1; }
     activity_note "准备 Xray $(cat "$root/version") 与分流规则"
     if running; then
-        if [ "${quick_switch:-0}" = 1 ]; then
+        if [ "${quick_switch:-0}" = 1 ] && ! node_file_is_lb "$1"; then
             # 仅切换节点：先用 config.jq + xray -test 单独校验新节点（不到 1 秒），
             # 整份 274KB 配置里除出站外都没变，跳过全量校验省约 6 秒；真起不来仍会回滚。
             activity_note '校验新节点，原代理继续运行'
@@ -581,7 +627,7 @@ can_switch_core_only() {
     [ "$action" = select ] && [ "$enabled" = 1 ] && [ ! -e "$run/core-switch.previous" ] &&
         [ ! -e "$run/live-pending" ] && [ -s "$run/config.json" ] &&
         running && listeners_ready && has_listener tcp "$metrics_port" && dns_upstream_current && ! other_proxy &&
-        [ "$(runtime_mode)" = "$(effective_mode)" ] &&
+        [ "$(runtime_mode)" = "$(effective_mode)" ] && ! node_file_is_lb "$data/nodes/$active.json" &&
         { [ "$(runtime_mode)" != gateway ] || firewall_fast_ok; }
 }
 
@@ -694,7 +740,10 @@ apply_settings() {
     settings_json "$next_enabled" "$next_active" "$next_mode" "$next_udp" "$next_ports" "$next_dns" "$next_china" "$next_local" "$next_work" > "$data/settings.new" ||
         { error_state storage; return 1; }
     local live=0
-    if [ "$next_enabled" = 1 ] && [ "$next_active" != "$active" ] && can_switch_core_only; then
+    # 仅重启 Xray 的快速切换只适用于「普通节点 → 普通节点」：进出负载均衡节点
+    # 时出站结构会变化（tag node ↔ lb-0..N + balancer），必须走完整切换。
+    if [ "$next_enabled" = 1 ] && [ "$next_active" != "$active" ] && can_switch_core_only &&
+        ! node_file_is_lb "$data/nodes/$next_active.json"; then
         live=2
         if ! switch_core_only "$data/nodes/$next_active.json" "$next_active"; then
             rm -f "$data/settings.new"
@@ -873,6 +922,7 @@ save_node() {
     else
         node_id "$id" && [ -f "$data/nodes/$id.json" ] ||
             { error_state missing; return 1; }
+        node_file_is_lb "$data/nodes/$id.json" && { error_state request; return 1; }
     fi
     node_id "$id" || return 1
     printf '%s' "$payload" | base64 -d > "$run/node.in" ||
@@ -905,7 +955,8 @@ save_node() {
         "$jq" -cn --arg id "$id" '{ok:true,$id,connection_changed:false,runtime:false}'
         return $?
     fi
-    if [ "$comparison" = connection ] && [ "$id" = "$active" ] && [ "$enabled" = 1 ]; then
+    if [ "$comparison" = connection ] && [ "$enabled" = 1 ] &&
+        { [ "$id" = "$active" ] || node_in_any_lb "$id"; }; then
         reload=true
     else
         # Validate a stored node without building the router's live rules and DNS configuration.
@@ -920,19 +971,110 @@ save_node() {
     fi
     cp "$run/node.json" "$data/nodes/.new" || { error_state storage; return 1; }
     if [ "$reload" = true ]; then
-        if ! switch_runtime "$data/nodes/.new" "$mode" "$(rules_path)"; then
-            rm -f "$data/nodes/.new"
+        # 生效中的节点（当前单节点，或当前负载均衡节点的成员）：先落盘再重载，
+        # 负载均衡配置从节点目录读取全部成员；失败则恢复旧文件并回滚运行时。
+        rm -f "$run/node.prev"
+        if [ -f "$data/nodes/$id.json" ]; then cp -p "$data/nodes/$id.json" "$run/node.prev" || :; fi
+        if ! mv -f "$data/nodes/.new" "$data/nodes/$id.json"; then
+            error_state storage
             rollback_runtime
             return 1
         fi
-    fi
-    if ! mv -f "$data/nodes/.new" "$data/nodes/$id.json"; then
+        if ! switch_runtime "$data/nodes/$active.json" "$mode" "$(rules_path)"; then
+            if [ -f "$run/node.prev" ]; then mv -f "$run/node.prev" "$data/nodes/$id.json"
+            else rm -f "$data/nodes/$id.json"; fi
+            rollback_runtime
+            return 1
+        fi
+        rm -f "$run/node.prev"
+    elif ! mv -f "$data/nodes/.new" "$data/nodes/$id.json"; then
         error_state storage
         rollback_runtime
         return 1
     fi
     "$jq" -cn --arg id "$id" --argjson connection_changed "$connection_changed" --argjson runtime "$reload" \
         '{ok:true,$id,$connection_changed,$runtime}'
+}
+
+lb_save_node() {
+    local id=$1 name_b64=$2 strategy=$3 members_csv=$4
+    local name tmp=$run/lb-node.json members= m members_in lb_files= count=0 is_new=0 reload=false
+    case "$name_b64" in ''|*[!A-Za-z0-9+/=]*) error_state config; return 1;; esac
+    [ "${#name_b64}" -le 1024 ] || { error_state size; return 1; }
+    name=$(printf '%s' "$name_b64" | base64 -d 2>/dev/null) || { error_state config; return 1; }
+    case "$strategy" in leastPing|leastLoad|random|roundRobin) ;; *) error_state request; return 1;; esac
+    if [ "$id" = new ]; then
+        is_new=1
+        id=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+        node_id "$id" || { error_state storage; return 1; }
+        [ ! -e "$data/nodes/$id.json" ] || { error_state storage; return 1; }
+    else
+        node_id "$id" || { error_state missing; return 1; }
+        node_file_is_lb "$data/nodes/$id.json" || { error_state missing; return 1; }
+    fi
+    # 成员：2–8 个互不相同的普通节点（不允许嵌套负载均衡节点）
+    members_in=$(printf '%s' "$members_csv" | tr ',' ' ')
+    for m in $members_in; do
+        node_id "$m" || { error_state lb_pool; return 1; }
+        case " $members " in *" $m "*) error_state lb_pool; return 1;; esac
+        node_file_is_normal "$data/nodes/$m.json" || { error_state lb_pool; return 1; }
+        members="${members:+$members }$m"
+        count=$((count + 1))
+        [ "$count" -le 8 ] || { error_state lb_pool; return 1; }
+    done
+    [ "$count" -ge 2 ] || { error_state lb_pool; return 1; }
+    "$jq" -nce --arg name "$name" --arg strategy "$strategy" --arg members "$members" '
+        ($name | gsub("^\\s+|\\s+$"; "")) as $n |
+        if ($n | type == "string" and length > 0 and length <= 96 and (test("[\\x00-\\x1f\\x7f]") | not))
+        then {kind:"lb", name:$n, strategy:$strategy,
+              members:($members | split(" ") | map(select(length > 0)))}
+        else error("bad name") end' > "$tmp" 2>"$run/check.log" || { rm -f "$tmp"; error_state config; return 1; }
+    for m in $members; do lb_files="$lb_files $data/nodes/$m.json"; done
+    # shellcheck disable=SC2086
+    if ! "$jq" -es --argjson port "$port" --arg network tcp,udp --arg strategy "$strategy" \
+            -f "$root/lb.jq" $lb_files > "$run/lb-check.json" 2>"$run/check.log" ||
+        ! "$core" run -test -config "$run/lb-check.json" > "$run/check.log" 2>&1; then
+        rm -f "$run/lb-check.json" "$tmp"
+        error_state config
+        return 1
+    fi
+    rm -f "$run/lb-check.json"
+    if [ "$is_new" = 0 ]; then
+        if cmp -s "$tmp" "$data/nodes/$id.json"; then
+            rm -f "$tmp"
+            "$jq" -cn --arg id "$id" '{ok:true,$id,changed:false,runtime:false}'
+            return $?
+        fi
+        # 名称变化不影响运行时配置；策略或成员变化且该节点正在生效时需要重载
+        if [ "$id" = "$active" ] && [ "$enabled" = 1 ]; then
+            if ! "$jq" -es 'length==2 and ((.[0] | del(.name)) == (.[1] | del(.name)))' \
+                "$data/nodes/$id.json" "$tmp" >/dev/null; then
+                reload=true
+            fi
+        fi
+    fi
+    if [ "$reload" = true ]; then
+        cp -p "$data/nodes/$id.json" "$run/lb-node.prev" || { rm -f "$tmp"; error_state storage; return 1; }
+        if ! mv -f "$tmp" "$data/nodes/$id.json"; then
+            rm -f "$run/lb-node.prev" "$tmp"
+            error_state storage
+            rollback_runtime
+            return 1
+        fi
+        if ! switch_runtime "$data/nodes/$id.json" "$mode" "$(rules_path)"; then
+            mv -f "$run/lb-node.prev" "$data/nodes/$id.json"
+            rollback_runtime
+            return 1
+        fi
+        rm -f "$run/lb-node.prev"
+    elif ! mv -f "$tmp" "$data/nodes/$id.json"; then
+        rm -f "$tmp"
+        error_state storage
+        rollback_runtime
+        return 1
+    fi
+    rm -f "$run/error"
+    "$jq" -cn --arg id "$id" --argjson runtime "$reload" '{ok:true,$id,changed:true,$runtime}'
 }
 
 core_version() {
@@ -1047,14 +1189,18 @@ list_node_page() {
     [ -f "$1" ] || set -- /dev/null
     "$jq" -cn --arg requested "$page" --arg active "$active" '
         [inputs | (input_filename | split("/") | last | rtrimstr(".json")) as $id |
-            {$id, name, protocol, transport, address, port}] | sort_by(.name,.id) as $nodes |
+            if .kind == "lb" then
+                {$id, name, kind:"lb", strategy, members, member_count:(.members | length)}
+            else
+                {$id, name, kind:"node", protocol, transport, address, port}
+            end] | sort_by(.name,.id) as $nodes |
         ($nodes | length) as $total |
-        ([1, ($total / 16 | ceil)] | max) as $pages |
+        ([1, ($total / 20 | ceil)] | max) as $pages |
         ([$pages, ([1, ($requested | tonumber)] | max)] | min) as $page |
-        (($page-1)*16) as $start |
+        (($page-1)*20) as $start |
         {ok:true,$page,$pages,$total,first:($nodes[0].id // ""),
             active_node:([$nodes[] | select(.id==$active)][0] // null),
-            nodes:$nodes[$start:$start+16]}
+            nodes:$nodes[$start:$start+20]}
     ' "$@"
 }
 
@@ -1313,7 +1459,7 @@ case "$action" in
         if [ ! -f "$1" ]; then echo '{"ok":true,"nodes":[]}'; exit 0; fi
         for file do
             id=${file##*/}
-            "$jq" -c --arg id "${id%.json}" '{ $id, name, protocol, transport, address, port }' "$file"
+            "$jq" -c --arg id "${id%.json}" 'if .kind == "lb" then {$id, name, kind:"lb", strategy, members, member_count:(.members | length)} else {$id, name, kind:"node", protocol, transport, address, port} end' "$file"
         done | "$jq" -cs '{ok:true,nodes:sort_by(.name)}'
         exit $? ;;
     get)
@@ -1332,6 +1478,7 @@ case "$action" in
     delete)
         if ! node_id "$1" || [ ! -f "$data/nodes/$1.json" ]; then error_state missing
         elif [ "$1" = "$active" ] && [ "$enabled" = 1 ]; then error_state active
+        elif node_in_any_lb "$1"; then error_state lb_member
         elif [ "$1" = "$active" ] && ! apply_settings 0 "" "$mode"; then :
         elif rm -f "$data/nodes/$1.json"; then echo '{"ok":true}'; exit 0
         else error_state storage
@@ -1350,6 +1497,9 @@ case "$action" in
             echo '{"ok":true}'
             exit 0
         fi ;;
+    lb-save)
+        begin_activity
+        if lb_save_node "$1" "$2" "$3" "$4"; then exit 0; fi ;;
     mode)
         begin_activity
         case "$1" in

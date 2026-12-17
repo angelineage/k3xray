@@ -11,14 +11,16 @@
 }] else . end
 | .dns = {queryStrategy:"UseIPv4", servers:["tcp+local://127.0.0.1:" + ($dns_port | tostring)]}
 | .routing = (.routing // {domainStrategy:"AsIs",rules:[]})
-| .routing.rules = [{type:"field",inboundTag:["k3-dns-relay"],outboundTag:"node"}] + .routing.rules
+| .routing.rules = [{type:"field",inboundTag:["k3-dns-relay"]} +
+    (if $lb then {balancerTag:"lb"} else {outboundTag:"node"} end)] + .routing.rules
 | if ($ARGS.named.bypass // 0) != 0 then
     .outbounds[].streamSettings.sockopt.mark = $ARGS.named.bypass
 else . end
 | if $force then
     .inbounds += [(.inbounds[0] | .tag="k3-force" | .port=$forced_port | del(.sniffing))]
     | .routing = (.routing // {domainStrategy:"AsIs", rules:[]})
-    | .routing.rules = [{type:"field",inboundTag:["k3-force"],outboundTag:"node"}] + .routing.rules
+    | .routing.rules = [{type:"field",inboundTag:["k3-force"]} +
+        (if $lb then {balancerTag:"lb"} else {outboundTag:"node"} end)] + .routing.rules
 else . end
 
 | .stats = {}

@@ -147,7 +147,7 @@ finish_test() {
         wait "$test_pid" 2>/dev/null || :
     fi
     rm -f "$stage/config.json" "$stage/core.log" "$stage/ports" \
-        "$stage/ids" "$stage/profiles" "$stage/outbounds" "$stage/tasks" "$stage/nodes/"*.json
+        "$stage/ids" "$stage/paths" "$stage/profiles" "$stage/outbounds" "$stage/tasks" "$stage/nodes/"*.json
     rmdir "$stage/nodes" 2>/dev/null || :
     if [ "$code" = 0 ]; then printf 'done\n' > "$stage/done.new"
     else printf 'failed %s\n' "${test_error:-node_test_start}" > "$stage/done.new"; fi
@@ -164,12 +164,19 @@ run_test() {
     set -- "$stage/nodes/"*.json
     [ -f "$1" ] || { test_error=missing; exit 1; }
     [ "$#" -le 128 ] || exit 1
+    : > "$stage/ids"
+    : > "$stage/paths"
     for file do
         name=${file##*/}
         valid_id "${name%.json}" || exit 1
-        printf '%s\n' "${name%.json}"
-    done > "$stage/ids"
-    "$jq" -cs '.' "$@" > "$stage/profiles" && make_test_config || exit 1
+        # 负载均衡节点是组合条目，不参与单节点真连接测试
+        if "$jq" -e '.kind == "lb"' "$file" >/dev/null 2>&1; then continue; fi
+        printf '%s\n' "${name%.json}" >> "$stage/ids"
+        printf '%s\n' "$file" >> "$stage/paths"
+    done
+    [ -s "$stage/ids" ] || exit 0
+    # shellcheck disable=SC2046
+    "$jq" -cs '.' $(cat "$stage/paths") > "$stage/profiles" && make_test_config || exit 1
     while read -r id; do
         if ! grep -q "^$id " "$stage/tasks"; then printf '%s null\n' "$id" >> "$stage/results"; fi
     done < "$stage/ids"

@@ -11,6 +11,9 @@
         port: "透明代理端口 10082 已被占用。",
         missing: "节点已不存在。",
         active: "请先关闭代理或选用其他节点，再删除此节点。",
+        lb_pool: "负载均衡节点需要 2–8 个不同的普通节点。",
+        lb_member: "该节点正被负载均衡节点使用，请先编辑或删除对应的均衡节点。",
+        lb_export: "负载均衡节点不能导出为分享链接，请只选择普通节点。",
         storage: "无法写入配置，请检查 JFFS 空间。",
         limit: "节点数已达到 128 个。",
         size: "节点链接过长。",
@@ -58,6 +61,8 @@
     let firstNode = "";
     let activeNode;
     const selectedNodes = new Set();
+    const lbStrategyLabels = { leastPing: "最低延迟", leastLoad: "最低负载", roundRobin: "轮询", random: "随机" };
+    let editingLb = "";
     const configLimit = 2 * 1024 * 1024;
     let testingNodes = false;
     let nodeTestJob = "";
@@ -76,6 +81,7 @@
     const activityLabels = {
         "core-replace": "正在替换 Xray 内核…", start: "正在启动代理…", stop: "正在关闭代理…", options: "正在应用设置…",
         udp: "正在切换 UDP 代理…", mode: "正在切换代理模式…", select: "正在切换节点…",
+        "lb-save": "正在保存负载均衡节点…",
         "rules-update": "正在更新规则数据库…", "rules-apply": "正在应用分流规则…",
         "custom-save": "正在应用自定义名单…", "config-import": "正在导入配置…",
         "config-export": "正在导出配置…", watch: "正在恢复代理…", update: "正在更新插件…"
@@ -108,7 +114,7 @@
             fields: {}
         };
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), ["save", "batch-import", "batch-preview"].includes(action) ? 95000 : 25000);
+        const timeout = setTimeout(() => controller.abort(), ["save", "lb-save", "batch-import", "batch-preview"].includes(action) ? 95000 : 25000);
         try {
             const response = await fetch("/_api/", {
                 method: "POST", cache: "no-store", credentials: "same-origin",
@@ -449,8 +455,10 @@
             displayLatency(element("metric-tcp"));
             name.dataset.node = active?.id || "";
         }
+        const lbNode = active?.kind === "lb";
         name.textContent = active ? nodeName(active) : "";
-        name.title = name.textContent;
+        name.title = lbNode ? "负载均衡节点 · " + active.member_count + " 个节点" : name.textContent;
+        element("metric-tcp").hidden = lbNode;
         element("service-node").hidden = !active;
         element("status").title = messages[status.error] || "";
         element("status").dataset.state = status.running ? "running" : status.enabled ? "waiting" : "off";
@@ -538,6 +546,7 @@
         const count = selectedNodes.size;
         element("export-selected").disabled = !count;
         element("delete-selected").disabled = !count;
+        element("lb-create").disabled = count < 2;
         element("select-all-nodes").disabled = !nodeTotal;
         element("select-all-nodes").textContent = nodeTotal && count === nodeTotal ? "取消全选" : "全选";
         element("nodes-page-label").textContent = "第 " + nodePage + " / " + nodePages + " 页 · 共 " + nodeTotal + " 条" +
@@ -557,33 +566,40 @@
         for (const node of nodes) {
             const row = document.createElement("tr");
             row.className = "node-entry";
+            const lbNode = node.kind === "lb";
             const info = document.createElement("th");
             info.scope = "row";
             const name = nodeName(node);
             const title = button(shortNodeName(name), () => trigger(async () => {
                 const data = await rpc("get", node.id);
-                openEditor(node.id, data.node);
+                if (lbNode) await openLbDialog(node.id, data.node);
+                else openEditor(node.id, data.node);
             }));
             title.className = "node-name-text";
-            title.title = name;
-            title.setAttribute("aria-label", "编辑节点 " + name);
+            title.title = lbNode ? name + "（" + (lbStrategyLabels[node.strategy] || node.strategy) + " · " + node.member_count + " 个节点）" : name;
+            title.setAttribute("aria-label", "编辑" + (lbNode ? "负载均衡节点 " : "节点 ") + name);
             info.append(title);
             const address = document.createElement("td");
             const addressText = document.createElement("span");
             addressText.className = "node-address-text endpoint";
-            addressText.textContent = node.address;
-            addressText.title = node.address;
+            addressText.textContent = lbNode ? node.member_count + " 个节点" : node.address;
+            addressText.title = lbNode ? "策略：" + (lbStrategyLabels[node.strategy] || node.strategy) + " · 成员 " + node.member_count + " 个" : node.address;
             address.append(addressText);
             const protocol = document.createElement("td");
             protocol.className = "endpoint";
-            protocol.textContent = node.protocol + "/" + node.transport;
+            protocol.textContent = lbNode ? "负载均衡" : node.protocol + "/" + node.transport;
             const port = document.createElement("td");
             port.className = "endpoint";
-            port.textContent = node.port;
+            port.textContent = lbNode ? "—" : node.port;
             const test = document.createElement("td");
             test.className = "node-test-value";
-            test.id = "node-test-" + node.id;
-            renderNodeTest(node.id, test);
+            if (lbNode) {
+                test.textContent = "—";
+                test.title = "负载均衡节点不参与单节点测速";
+            } else {
+                test.id = "node-test-" + node.id;
+                renderNodeTest(node.id, test);
+            }
             const actions = document.createElement("div");
             actions.className = "actions";
             const selected = status.active === node.id;
@@ -593,7 +609,7 @@
             if (selected) {
                 selectButton.className = "node-active";
                 selectButton.setAttribute("aria-current", "true");
-                selectButton.title = "当前选用的节点";
+                selectButton.title = lbNode ? "当前启用的负载均衡节点" : "当前选用的节点";
             }
             const checkbox = document.createElement("input");
             checkbox.type = "checkbox";
@@ -1874,6 +1890,43 @@
         }
     }
 
+    async function openLbDialog(id, node) {
+        const result = await rpc("list");
+        const all = result.nodes || [];
+        const normalNodes = all.filter(item => item.kind !== "lb");
+        const existing = all.filter(item => item.kind === "lb");
+        if (id === "new") {
+            const chosen = normalNodes.filter(item => selectedNodes.has(item.id));
+            if (chosen.length < 2 || chosen.length > 8) {
+                feedback("请先勾选 2–8 个普通节点，再点击「负载均衡」。", true);
+                return;
+            }
+        }
+        editingLb = id;
+        element("lb-dialog-title").textContent = id === "new" ? "新建负载均衡节点" : "编辑负载均衡节点";
+        element("lb-error").textContent = "";
+        const checked = new Set(id === "new" ? [...selectedNodes] : (node.members || []));
+        element("lb-name").value = id === "new" ? "负载均衡 " + (existing.length + 1) : (node.name || "");
+        element("lb-strategy").value = node?.strategy || "leastPing";
+        const box = element("lb-members");
+        box.replaceChildren();
+        for (const item of normalNodes) {
+            const label = document.createElement("label");
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.value = item.id;
+            checkbox.checked = checked.has(item.id);
+            const text = document.createElement("span");
+            text.textContent = nodeName(item);
+            text.title = item.address || item.name;
+            label.append(checkbox, text);
+            box.append(label);
+        }
+        element("lb-dialog").showModal();
+        element("lb-name").focus();
+        element("lb-name").select();
+    }
+
     function openEditor(id, node) {
         editing = id;
         element("node-title").textContent = id === "new" ? "手动添加节点" : "编辑节点";
@@ -1972,6 +2025,46 @@
         if (!busy) openEditor("new", {
             name: "", protocol: "vless", address: "", port: 443, transport: "ws", path: "/", mode: "auto", encryption: "none"
         });
+    });
+    element("lb-create").addEventListener("click", () => {
+        if (busy || element("lb-create").disabled) return;
+        trigger(() => openLbDialog("new", null));
+    });
+    element("lb-dialog-close").addEventListener("click", () => element("lb-dialog").close());
+    element("lb-form").addEventListener("submit", event => {
+        event.preventDefault();
+        const error = element("lb-error");
+        error.textContent = "";
+        const name = element("lb-name").value.trim();
+        const strategy = element("lb-strategy").value;
+        const members = [...element("lb-members").querySelectorAll("input:checked")].map(input => input.value);
+        if (!name) {
+            error.textContent = "请填写节点名称。";
+            return;
+        }
+        if (members.length < 2 || members.length > 8) {
+            error.textContent = messages.lb_pool;
+            return;
+        }
+        const id = editingLb;
+        const save = element("lb-save");
+        const label = save.textContent;
+        trigger(async () => {
+            save.textContent = "保存中…";
+            try {
+                const result = await rpc("lb-save", id, encode(name), strategy, members.join(","));
+                element("lb-dialog").close();
+                if (id === "new") selectedNodes.clear();
+                feedback(id === "new" ? "负载均衡节点已创建。" : "负载均衡节点已保存。");
+                if (result.runtime) await refresh();
+                else {
+                    await loadNodePage();
+                    renderService();
+                }
+            } finally {
+                save.textContent = label;
+            }
+        }, false, err => { error.textContent = uiError(err); });
     });
     element("test-nodes").addEventListener("click", testAllNodes);
     element("node-close").addEventListener("click", () => element("node-dialog").close());
