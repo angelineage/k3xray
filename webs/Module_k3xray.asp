@@ -360,6 +360,9 @@ body.k3-page { background-color: #21333e; }
 #lb-dialog { width: min(620px, calc(100vw - 24px)); max-height: 88vh; }
 #lb-dialog::backdrop { background: #0d1a22ba; }
 #lb-dialog .lb-members-field { margin: 10px 0 0; padding: 6px 10px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.k3-panel .lb-name-field { display: flex; align-items: stretch; margin-top: 4px; border: 1px solid #667d88; border-radius: 5px; background: #25363f; overflow: hidden; }
+.k3-panel .lb-name-field .lb-name-prefix { display: flex; align-items: center; padding: 4px 0 4px 7px; color: var(--muted); white-space: nowrap; font-size: 12px; user-select: none; }
+.k3-panel .field-grid .lb-name-field input { display: block; width: 100%; min-width: 0; margin: 0; padding: 4px 7px 4px 2px; border: 0; border-radius: 0; background: transparent; }
 #lb-dialog .lb-members-field legend { padding: 0 4px; color: var(--muted); font-size: 12px; }
 .k3-panel .lb-members { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 10px; max-height: 220px; overflow: auto; margin-top: 4px; }
 .k3-panel .lb-members label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer; }
@@ -553,7 +556,7 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
     <script src="/js/jquery.js"></script>
     <script src="/form.js"></script>
     <script defer src="/res/k3xray-links.js?v=0.5.6"></script>
-    <script defer src="/res/k3xray-ui.js?v=0.6.0&amp;rev=lb-node-1"></script>
+    <script defer src="/res/k3xray-ui.js?v=0.5.10&amp;rev=lb-node-2"></script>
 </head>
 <body class="k3-page">
 <div id="TopBanner"></div>
@@ -1043,7 +1046,10 @@ section[aria-labelledby="workmode-title"] .field-grid { margin: 6px 0; }
         </div>
         <div class="field-grid">
             <label>节点名称
-                <input id="lb-name" type="text" maxlength="96" autocomplete="off" spellcheck="false" required>
+                <span class="lb-name-field">
+                    <span class="lb-name-prefix">负载均衡-</span>
+                    <input id="lb-name" type="text" maxlength="91" placeholder="自定义名称" autocomplete="off" spellcheck="false" required>
+                </span>
             </label>
             <label>调度策略
                 <select id="lb-strategy">

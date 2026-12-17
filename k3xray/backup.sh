@@ -103,7 +103,7 @@ validate_backup() {
                 (map(.id) | length==(unique|length)) and
                 all(.[]; (.id | type=="string" and test("^[0-9a-f]{32}$")) and (.profile | type=="object") and
                     (if .profile.kind == "lb" then
-                        (.profile | (.name | type=="string" and length > 0 and length <= 96 and (test("[\\x00-\\x1f\\x7f]") | not)) and
+                        (.profile | (.name | type=="string" and length > 5 and length <= 96 and test("^负载均衡-.+$") and (test("[\\x00-\\x1f\\x7f]") | not)) and
                             (.strategy | IN("leastPing","leastLoad","random","roundRobin")) and
                             (.members | type=="array" and length >= 2 and length <= 8 and
                                 (length == (unique | length)) and

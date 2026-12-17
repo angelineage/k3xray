@@ -14,6 +14,7 @@
         lb_pool: "负载均衡节点需要 2–8 个不同的普通节点。",
         lb_member: "该节点正被负载均衡节点使用，请先编辑或删除对应的均衡节点。",
         lb_export: "负载均衡节点不能导出为分享链接，请只选择普通节点。",
+        lb_name: "负载均衡节点名称必须为「负载均衡-*」格式。",
         storage: "无法写入配置，请检查 JFFS 空间。",
         limit: "节点数已达到 128 个。",
         size: "节点链接过长。",
@@ -62,6 +63,7 @@
     let activeNode;
     const selectedNodes = new Set();
     const lbStrategyLabels = { leastPing: "最低延迟", leastLoad: "最低负载", roundRobin: "轮询", random: "随机" };
+    const lbNamePrefix = "负载均衡-";
     let editingLb = "";
     const configLimit = 2 * 1024 * 1024;
     let testingNodes = false;
@@ -1906,7 +1908,10 @@
         element("lb-dialog-title").textContent = id === "new" ? "新建负载均衡节点" : "编辑负载均衡节点";
         element("lb-error").textContent = "";
         const checked = new Set(id === "new" ? [...selectedNodes] : (node.members || []));
-        element("lb-name").value = id === "new" ? "负载均衡 " + (existing.length + 1) : (node.name || "");
+        const fullName = id === "new" ? "" : (node.name || "");
+        const suffix = fullName.startsWith(lbNamePrefix) ? fullName.slice(lbNamePrefix.length)
+            : fullName.startsWith("负载均衡") ? fullName.slice("负载均衡".length) : fullName;
+        element("lb-name").value = id === "new" ? String(existing.length + 1) : suffix;
         element("lb-strategy").value = node?.strategy || "leastPing";
         const box = element("lb-members");
         box.replaceChildren();
@@ -2035,11 +2040,16 @@
         event.preventDefault();
         const error = element("lb-error");
         error.textContent = "";
-        const name = element("lb-name").value.trim();
+        const suffix = element("lb-name").value.trim();
+        const name = lbNamePrefix + suffix;
         const strategy = element("lb-strategy").value;
         const members = [...element("lb-members").querySelectorAll("input:checked")].map(input => input.value);
-        if (!name) {
-            error.textContent = "请填写节点名称。";
+        if (!suffix) {
+            error.textContent = "请填写「负载均衡-」后面的名称。";
+            return;
+        }
+        if ([...name].length > 96) {
+            error.textContent = messages.lb_name;
             return;
         }
         if (members.length < 2 || members.length > 8) {

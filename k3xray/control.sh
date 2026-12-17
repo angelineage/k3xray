@@ -1025,10 +1025,10 @@ lb_save_node() {
     [ "$count" -ge 2 ] || { error_state lb_pool; return 1; }
     "$jq" -nce --arg name "$name" --arg strategy "$strategy" --arg members "$members" '
         ($name | gsub("^\\s+|\\s+$"; "")) as $n |
-        if ($n | type == "string" and length > 0 and length <= 96 and (test("[\\x00-\\x1f\\x7f]") | not))
+        if ($n | type == "string" and length > 5 and length <= 96 and startswith("负载均衡-") and (test("[\\x00-\\x1f\\x7f]") | not))
         then {kind:"lb", name:$n, strategy:$strategy,
               members:($members | split(" ") | map(select(length > 0)))}
-        else error("bad name") end' > "$tmp" 2>"$run/check.log" || { rm -f "$tmp"; error_state config; return 1; }
+        else error("bad name") end' > "$tmp" 2>"$run/check.log" || { rm -f "$tmp"; error_state lb_name; return 1; }
     for m in $members; do lb_files="$lb_files $data/nodes/$m.json"; done
     # shellcheck disable=SC2086
     if ! "$jq" -es --argjson port "$port" --arg network tcp,udp --arg strategy "$strategy" \

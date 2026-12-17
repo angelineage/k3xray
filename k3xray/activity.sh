@@ -58,6 +58,7 @@ finish_activity() {
                 lb_pool) error='负载均衡节点需要 2–8 个不同的普通节点' ;;
                 lb_member) error='节点正被负载均衡节点使用，请先编辑或删除对应的均衡节点' ;;
                 lb_export) error='负载均衡节点不能导出为分享链接' ;;
+                lb_name) error='负载均衡节点名称必须为「负载均衡-*」格式' ;;
                 dns_start) error='xl_dns 未能启动' ;;
                 firewall) error='防火墙规则应用失败' ;;
                 cleanup) error='未能确认代理规则已撤除' ;;
