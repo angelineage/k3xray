@@ -3,7 +3,7 @@
 给 ASUS RT-AC86U / K3（armv7l，Koolshare Merlin 384/386）做的 Xray 代理插件，
 以梅林软件中心插件的形式安装，面板地址 `Module_k3xray.asp`。
 
-当前版本 **0.5.9**。
+当前版本 **0.6.0**。
 
 ## 两种工作模式
 
@@ -15,10 +15,18 @@
 > 「代理本机流量」是网关模式下的 OUTPUT 链劫持开关，SOCKS 模式下没有落点，
 > 面板上会置灰。
 
+## 负载均衡节点
+
+节点列表勾选 2–8 个普通节点 → 点「负载均衡」→ 填写名称、选择策略（最低延迟 / 最低负载 /
+轮询 / 随机）→ 生成一条负载均衡节点。它的选用、启用、编辑、删除与普通节点一致；
+底层用 Xray 原生 balancer + observatory，按连接在可用成员间调度并自动避开故障成员。
+被负载均衡节点引用的成员节点不能删除（需先编辑或删除对应的负载均衡节点），
+负载均衡节点也不能嵌套或导出为分享链接。
+
 ## 目录结构
 
 ```
-k3xray/            插件主体（脚本、内核 xray、smartdns、规则、默认 data）
+k3xray/            插件主体（脚本、内核 xray、xl_dns、规则、默认 data）
 res/               前端 JS 与图片
 scripts/           软件中心 API 与卸载脚本
 webs/              Module_k3xray.asp 面板
@@ -29,7 +37,7 @@ dist/              打包好的离线安装包与说明
 
 ## 安装
 
-软件中心 → 离线安装 → 上传 `dist/k3xray-offline-install-0.5.9.tar.gz`。
+软件中心 → 离线安装 → 上传 `dist/k3xray-offline-install-0.6.0.tar.gz`。
 
 安装脚本会保留 `/koolshare/k3xray/data`（节点、订阅、设置），只覆盖程序文件，
 结束后自动重启插件。
